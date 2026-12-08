@@ -11,16 +11,24 @@ export interface SubsystemContent {
   imageCount: number;
 }
 
+/** "What changed on the Master Timeline" lines, supplied by depMap/digest.ts. Optional. */
+export interface TimelineChanges {
+  lines: string[];
+  total: number;
+  pageUrl: string;
+}
+
 export async function createMeetingNotesPage(
   date: Date,
-  subsystemContents: SubsystemContent[]
+  subsystemContents: SubsystemContent[],
+  timeline: TimelineChanges | null = null
 ): Promise<string> {
   // Format: "5/24" — Notion title convention used historically
   const month = date.toLocaleString('en-US', { month: 'numeric', timeZone: 'America/New_York' });
   const day = date.toLocaleString('en-US', { day: 'numeric', timeZone: 'America/New_York' });
   const title = `${month}/${day} Mechanical Meeting`;
 
-  const children = buildPageBlocks(subsystemContents);
+  const children = buildPageBlocks(subsystemContents, timeline);
 
   // Notion caps `children` at 100 blocks per request — create the page with
   // the first batch, then append the rest in batches of 100.
@@ -82,12 +90,21 @@ export async function findExistingMeetingPageForToday(date: Date = new Date()): 
   return null;
 }
 
-function buildPageBlocks(contents: SubsystemContent[]): any[] {
+export function buildPageBlocks(contents: SubsystemContent[], timeline: TimelineChanges | null = null): any[] {
   const blocks: any[] = [];
 
   // Top: General Updates section (left empty — subteam leads fill in manually morning of meeting)
   blocks.push(h1('General Updates/Announcements'));
   blocks.push(numberedListItem(''));
+
+  // Dates, statuses and links that changed on the REV12 Master Timeline this week. Left out
+  // entirely when nothing changed or the dependency map hasn't been drawn yet.
+  if (timeline && timeline.lines.length > 0) {
+    blocks.push(h2('Master Timeline changes since last Wednesday'));
+    for (const line of timeline.lines) blocks.push(bulletItem(line));
+    const more = timeline.total - timeline.lines.length;
+    blocks.push(paragraphWithLink(more > 0 ? `…and ${more} more. ` : '', 'Open the dependency map', timeline.pageUrl));
+  }
 
   for (const { subsystem, updates, threadLink, imageCount } of contents) {
     blocks.push(h1(subsystem));

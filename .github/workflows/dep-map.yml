@@ -1,0 +1,51 @@
+name: Dependency Map — Daily Redraw
+
+# Redraws the "REV12 Dependency Map (auto)" Notion page from the REV12 Master Timeline:
+# what changed, the chain that sets the finish, and one diagram per subsystem. It posts
+# nothing to Slack; the Wednesday meeting notes read this page's "what changed" lines.
+# GitHub cron fires hours late on this repo, so the gate is "6am ET or later" and extra
+# fires are harmless: the job compares what it would draw with what it drew last time and
+# writes nothing when they match. The Wednesday trigger is a catch-up ahead of the noon notes.
+on:
+  schedule:
+    - cron: '0 10 * * *' # 6am EDT
+    - cron: '0 11 * * *' # 6am EST
+    - cron: '0 14 * * 3' # Wednesday catch-up before the meeting notes are generated
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Run even if it is before 6am ET'
+        type: boolean
+        default: false
+      dry_run:
+        description: 'Read the timeline and log the changes without touching the Notion page'
+        type: boolean
+        default: false
+
+jobs:
+  dep-map:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: dep-map
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: PERBot/package-lock.json
+
+      - name: Install dependencies
+        working-directory: PERBot
+        run: npm ci
+
+      - name: Redraw the dependency map page
+        working-directory: PERBot
+        run: npm run job:dep-map
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
+          FORCE_DEP_MAP: ${{ inputs.force }}
+          DEP_MAP_DRY_RUN: ${{ inputs.dry_run }}

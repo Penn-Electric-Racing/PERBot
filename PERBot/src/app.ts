@@ -25,6 +25,7 @@ import { registerSponsorCommands } from './sponsorship/slack.js';
 import { registerBenbuysCommand } from './benbuys/slack.js';
 import { handleArrivalsMention, registerArrivals } from './arrivals/slack.js';
 import { registerRaceCommand } from './race/slack.js';
+import { registerMapCommand } from './depMap/slack.js';
 import { registerPriceCheckActions } from './priceCheck/actions.js';
 import { registerPriceCheckStats } from './priceCheck/stats.js';
 
@@ -502,6 +503,7 @@ registerSponsorActions(app);
 registerBenbuysCommand(app);
 registerArrivals(app);
 registerRaceCommand(app);
+registerMapCommand(app);
 registerPriceCheckActions(app);
 registerPriceCheckStats(app);
 

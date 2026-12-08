@@ -15,6 +15,7 @@ import {
   createMeetingNotesPage,
   findExistingMeetingPageForToday,
   SubsystemContent,
+  TimelineChanges,
 } from './notionWriter.js';
 import { assertExpectedETHourRange } from './timeCheck.js';
 
@@ -57,7 +58,7 @@ async function main(): Promise<void> {
     }
   }
 
-  const url = await createMeetingNotesPage(noteDate, subsystemContents);
+  const url = await createMeetingNotesPage(noteDate, subsystemContents, await loadTimelineChanges());
   console.log(`\n✓ Meeting notes created: ${url}`);
 }
 
@@ -104,6 +105,20 @@ async function processSubsystem(
       : EMPTY_UPDATE;
 
   return { subsystem: name, updates, threadLink, imageCount: totalImageCount };
+}
+
+/**
+ * This week's Master Timeline changes, read from the dependency-map page PERBot draws.
+ * Loaded lazily and never allowed to fail the notes: no map, no section.
+ */
+async function loadTimelineChanges(): Promise<TimelineChanges | null> {
+  try {
+    const { timelineDigest } = await import('../depMap/digest.js');
+    return await timelineDigest(7);
+  } catch (err) {
+    console.warn('Timeline changes unavailable; leaving that section out:', err instanceof Error ? err.message : err);
+    return null;
+  }
 }
 
 function computeMondayMidnightETUnix(): number {
