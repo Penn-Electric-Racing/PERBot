@@ -164,6 +164,15 @@ export const config = {
     serviceKey: process.env.RACE_SUPABASE_SERVICE_KEY?.trim() || '',
     siteUrl: optionalString('RACE_SITE_URL', 'https://race.pennelectricracing.com'),
   },
+  depMap: {
+    // REV12 Master Timeline (under REV12 Operations): the one source the dependency map is drawn from.
+    timelineDataSourceId: optionalString('DEP_MAP_TIMELINE_DS_ID', 'b831cb35-db95-4ef2-9106-ff2452616110'),
+    timelineUrl: optionalString('DEP_MAP_TIMELINE_URL', 'https://www.notion.so/dc40c0b99851409ab29641a6c7d1dd2a'),
+    // The Notion page PERBot redraws. PERBot owns it outright: each run replaces everything on it.
+    pageId: optionalString('DEP_MAP_PAGE_ID', '430560bcc03981508057d18736d5c642'),
+    // The interactive version (click to trace a chain, what-if slips). Empty hides the link.
+    interactiveUrl: optionalString('DEP_MAP_INTERACTIVE_URL', 'https://claude.ai/artifact/5wJjYECNKSgDA6W1CB37QR'),
+  },
   priceCheck: {
     // 💸 Price Check Savings (under Purchasing — PEFS): one row per price-listener alert, updated
     // when someone taps Use / Keep / Undo; /pricecheck stats reads it. Empty disables the ledger.
