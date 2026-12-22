@@ -56,15 +56,28 @@ export function vendorKey(raw: string | null | undefined): string {
   return lower.split(/[^a-z0-9]+/).find((w) => w && w !== 'the') ?? '';
 }
 
-/** The row's vendor from its Vendor text, else its product link's domain. */
-export function rowVendorKey(row: ArrivalRow): string {
-  const fromText = vendorKey(row.vendor);
-  if (fromText) return fromText;
+/** Short-link domains that don't spell the vendor. */
+const SHORT_LINKS: Record<string, string> = { 'a.co': 'amazon', 'mou.sr': 'mouser' };
+
+/** "https://app.oshcut.com/…" → "oshcut": the domain's own name, never a subdomain (app., cart., us.). */
+export function linkVendorKey(link: string): string {
+  let host: string;
   try {
-    return vendorKey(new URL(row.link).hostname);
+    host = new URL(link).hostname.toLowerCase();
   } catch {
     return '';
   }
+  const short = SHORT_LINKS[host];
+  if (short) return short;
+  const labels = host.split('.');
+  // "example.co.uk": the suffix is two labels.
+  const suffix = labels.length > 2 && labels.at(-1)!.length === 2 && /^(co|com|org|net)$/.test(labels.at(-2)!) ? 2 : 1;
+  return vendorKey(labels.at(-1 - suffix));
+}
+
+/** The row's vendor by name (Vendor Relation), else its product link's domain. */
+export function rowVendorKey(row: ArrivalRow): string {
+  return vendorKey(row.vendor) || linkVendorKey(row.link);
 }
 
 export function vendorsCompatible(a: string, b: string): boolean {

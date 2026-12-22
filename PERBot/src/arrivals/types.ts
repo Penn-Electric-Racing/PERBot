@@ -53,6 +53,7 @@ export interface Scan {
 
 /** A Purchasing row plus the fields arrivals needs on top of what BenBuys reads. */
 export interface ArrivalRow extends PurchasingRow {
+  /** The `Vendor Relation` page's name; "" when unset. */
   vendor: string;
   runId: string;
   /** `Arrived?` status name: No / Ready for Pickup / Yes. */
