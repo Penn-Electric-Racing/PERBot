@@ -41,5 +41,6 @@ jobs:
         run: npm run job:sponsor-digest
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          PERBOT_PAUSE_UNTIL: ${{ vars.PERBOT_PAUSE_UNTIL }}
           NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
           FORCE_DIGEST: ${{ inputs.force }}

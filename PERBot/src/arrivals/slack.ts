@@ -4,6 +4,7 @@ import { config } from '../config.js';
 import { indexNotionUsers, slackUserToNotionId, type Indexed } from '../sponsorship/identity.js';
 import { resolveChannelId } from '../sponsorship/jobs/shared.js';
 import { logger } from '../utils/logger.js';
+import { dmMaintainer } from '../utils/maintainer.js';
 import {
   ARRIVAL_ACTION_IDS,
   ARRIVAL_ACTION_RE,
@@ -21,6 +22,7 @@ import {
   settleCard,
   targetIds,
 } from './blocks.js';
+import { FailureBreaker } from './breaker.js';
 import { ARRIVED_YES, ArrivalsNotion } from './notion.js';
 import { eligibleRows, groupOrders, ordersForVendor, rankOrders } from './orders.js';
 import { peopleMap } from './people.js';
@@ -77,6 +79,13 @@ const rejectedIn = new Map<string, Set<string>>();
 /** Thread ts → who just ran out of candidates on Wrong order: their next plain reply there is a correction. */
 const awaiting = new Map<string, { user: string; until: number }>();
 const AWAIT_MS = 30 * 60_000;
+/** Goes quiet when photos keep failing (see breaker.ts). */
+const breaker = new FailureBreaker();
+
+async function alertMaintainer(client: WebClient, message: string): Promise<void> {
+  const text = `:warning: Package photos are failing. PERBot has gone quiet in the arrivals channel until one works.\n> ${message.slice(0, 500)}`;
+  await dmMaintainer(client, text).catch((err) => logger.warn('Arrivals: could not DM the maintainer', err));
+}
 
 /** Keep the dedupe memory bounded: drop the oldest entry past 500. */
 function cap(coll: Set<string> | Map<string, unknown>): void {
@@ -131,9 +140,12 @@ export async function handlePhoto(client: WebClient, event: any, opts: { correct
   const reply = (text: string, blocks?: any[]) =>
     client.chat.postMessage({ channel: event.channel, thread_ts: threadTs, text, ...(blocks ? { blocks } : {}), unfurl_links: false });
 
+  let looked = false;
+  let failed = false;
   try {
     const images = await loadImages(client, event.files);
     if (images.length === 0) return;
+    looked = true;
     const [text, parent, openRows, people, thread, ids] = await Promise.all([
       withNames(client, opts.text ?? event.text ?? ''),
       inThread || opts.correction ? parentText(client, event.channel, threadTs) : Promise.resolve(undefined),
@@ -186,9 +198,14 @@ export async function handlePhoto(client: WebClient, event: any, opts: { correct
       cap(packages);
     }
   } catch (err) {
+    failed = true;
     logger.error('Arrivals: photo handling failed', err);
+    const { reply: mayReply, alert } = breaker.failed(err);
+    if (alert) await alertMaintainer(client, alert);
     // Stay quiet in threads (most thread photos are banter); a top-level failure or an asked-for look gets one line.
-    if (!inThread || opts.correction) await reply(':warning: I couldn’t process that photo. Mark the order in Notion for now; the error is in the Render logs.').catch(() => undefined);
+    if (mayReply && (!inThread || opts.correction)) await reply(':warning: I couldn’t process that photo. Mark the order in Notion for now.').catch(() => undefined);
+  } finally {
+    if (looked && !failed) breaker.succeeded();
   }
 }
 
@@ -301,6 +318,8 @@ async function sweep(client: WebClient): Promise<void> {
   if (sweeping) return;
   sweeping = true;
   try {
+    const held = breaker.takeHeld(); // a failure alert from quiet hours
+    if (held) await alertMaintainer(client, held);
     const channel = await arrivalsChannelId(client);
     if (!channel) return;
     const bot = await botId(client);

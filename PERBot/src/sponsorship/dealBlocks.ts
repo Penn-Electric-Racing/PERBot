@@ -151,6 +151,18 @@ export function staleClaimBlocks(deal: PipelineRow, slackUserId: string, line: s
   ];
 }
 
+/** The reply DM: the deal, and one tap once you've answered the sponsor. */
+export function replyDealBlocks(deal: PipelineRow, slackUserId: string, line: string): any[] {
+  return [
+    { type: 'section', block_id: dealSectionId(deal.id), text: { type: 'mrkdwn', text: line } },
+    {
+      type: 'actions',
+      block_id: dealActionsId(deal.id),
+      elements: [button('📨 Followed up', DEAL_ACTION_IDS.followedUp, { d: deal.id, u: slackUserId }, 'primary')],
+    },
+  ];
+}
+
 /** Close out one deal in a message: keep its first line, append `note`, drop its buttons (a released deal has none). */
 export function finalizeDealBlocks(blocks: any[], dealId: string, note: string): any[] {
   return blocks

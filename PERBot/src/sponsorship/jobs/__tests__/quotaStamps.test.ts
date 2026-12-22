@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { auditWindow, buildFollowUpGapLine, bulkStampInstants, computeQuotaResults, followUpGapDeals } from '../quotaAudit.js';
+import { auditWindow, buildFollowUpGapLine, buildQuotaPost, bulkStampInstants, computeQuotaResults, followUpGapDeals } from '../quotaAudit.js';
 import type { PipelineRow, QuotaRosterMember } from '../../types.js';
 
 function deal(over: Partial<PipelineRow> = {}): PipelineRow {
@@ -148,4 +148,25 @@ test('followUpGapDeals: contacted more than 30 days before the audit has aged ou
   const aged = deal({ id: 'aged', contactedAt: '2026-08-15T15:00:00.000Z', lastContact: '2026-08-15' });
   const edge = deal({ id: 'edge', contactedAt: '2026-08-21T15:00:00.000Z', lastContact: '2026-08-21' });
   assert.deepEqual(followUpGapDeals([aged, edge], WEEK).map((d) => d.id), ['edge']);
+});
+
+// --- the maintainer's DM ---------------------------------------------------------------
+
+test('computeQuotaResults: met only when the contacted count reaches the quota', () => {
+  const members: QuotaRosterMember[] = [{ name: 'Arjun Sharma', notionUserId: 'u1' }];
+  for (const n of [0, 1, 2, 3, 4]) {
+    const deals = Array.from({ length: n }, (_, i) =>
+      deal({ id: `d${i}`, contactedAt: `2026-09-14T14:1${i}:00.000Z`, lastContact: '2026-09-14' })
+    );
+    const [result] = computeQuotaResults(members, deals, WEEK, 3);
+    assert.equal(result.deals.length, n);
+    assert.equal(result.met, n >= 3, `${n}/3`);
+  }
+});
+
+test('buildQuotaPost: plain names, no @-mentions', () => {
+  const members: QuotaRosterMember[] = [{ name: 'Arjun Sharma', notionUserId: 'u1' }];
+  const text = buildQuotaPost(computeQuotaResults(members, [], WEEK, 3), WEEK, 3);
+  assert.match(text, /Arjun Sharma 0\/3/);
+  assert.doesNotMatch(text, /<@/);
 });

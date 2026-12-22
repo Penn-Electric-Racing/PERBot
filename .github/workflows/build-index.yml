@@ -45,6 +45,7 @@ jobs:
           # Slack tokens are required by config.ts at load time but unused by the indexer
           SLACK_BOT_TOKEN: unused
           SLACK_APP_TOKEN: unused
+          PERBOT_PAUSE_UNTIL: ${{ vars.PERBOT_PAUSE_UNTIL }}
           CURRENT_REV: REV12
           INDEX_INCREMENTAL: ${{ inputs.full_rebuild && 'false' || 'true' }}
           INDEX_PATH: ./data/index.json

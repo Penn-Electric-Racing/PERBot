@@ -17,11 +17,14 @@ import {
   SubsystemContent,
   TimelineChanges,
 } from './notionWriter.js';
-import { assertExpectedETHourRange } from './timeCheck.js';
+import { notesSkipReason } from './notesGate.js';
 
 async function main(): Promise<void> {
-  // Accept any Wednesday run between 11am-1pm ET (target is 12pm, but cron is flaky).
-  assertExpectedETHourRange(11, 13);
+  const skip = notesSkipReason();
+  if (skip) {
+    console.log(`Skipping run: ${skip}.`);
+    return;
+  }
 
   // NOTES_DATE=YYYY-MM-DD overrides the page date for recovery runs after a
   // failed Wednesday cron (noon ET anchor avoids UTC day-boundary drift).

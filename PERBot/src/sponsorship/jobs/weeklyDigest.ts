@@ -1,6 +1,6 @@
 import { config } from '../../config.js';
 import { logger } from '../../utils/logger.js';
-import { claimJobRun, isSlotOpenET } from '../../utils/schedule.js';
+import { claimJobRun, isPaused, isSlotOpenET } from '../../utils/schedule.js';
 import { daysUntil, todayIsoET } from '../dates.js';
 import { fetchSlackDirectory, notionUserToSlackId } from '../identity.js';
 import { SponsorNotion } from '../notion.js';
@@ -60,6 +60,10 @@ function nextActionLine(deal: PipelineRow): string {
 }
 
 export async function runWeeklyDigest(force = process.env.FORCE_DIGEST?.toLowerCase() === 'true'): Promise<void> {
+  if (!force && isPaused()) {
+    logger.info('Weekly digest: paused (PERBOT_PAUSE_UNTIL) — skipping.');
+    return;
+  }
   if (!force && !isSlotOpenET('Saturday', 9)) {
     logger.info('Weekly digest: not Saturday ≥9:00 ET and not forced — skipping.');
     return;

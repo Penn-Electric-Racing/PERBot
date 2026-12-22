@@ -3,6 +3,7 @@ name: Sponsorship — Reply DM
 # Phase-3 hybrid: a Power Automate flow flags a deal "Reply pending" when a sponsor
 # replies; this job DMs the deal's DRI to follow up, then clears the flag. Polled hourly
 # (the flag + clear make it idempotent) to stay within GitHub Actions minutes.
+# At most one DM per deal per day, and none from 9pm to 9am ET: the flag waits for the morning.
 on:
   schedule:
     - cron: '0 * * * *'
@@ -32,4 +33,5 @@ jobs:
         run: npm run job:sponsor-reply
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          PERBOT_PAUSE_UNTIL: ${{ vars.PERBOT_PAUSE_UNTIL }}
           NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}

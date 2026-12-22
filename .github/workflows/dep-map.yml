@@ -46,6 +46,7 @@ jobs:
         run: npm run job:dep-map
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          PERBOT_PAUSE_UNTIL: ${{ vars.PERBOT_PAUSE_UNTIL }}
           NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
           FORCE_DEP_MAP: ${{ inputs.force }}
           DEP_MAP_DRY_RUN: ${{ inputs.dry_run }}
