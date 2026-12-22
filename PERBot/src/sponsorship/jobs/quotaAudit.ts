@@ -1,7 +1,7 @@
 import { config } from '../../config.js';
 import { logger } from '../../utils/logger.js';
-import { dmMaintainer } from '../../utils/maintainer.js';
-import { claimJobRun, isPaused, isQuietHoursET, isSlotOpenET } from '../../utils/schedule.js';
+import * as notify from '../../notify/index.js';
+import { claimJobRun, isPaused, isSlotOpenET } from '../../utils/schedule.js';
 import { etWallTimeToUtc, isoAddDays, todayIsoET } from '../dates.js';
 import { SponsorNotion } from '../notion.js';
 import { PipelineRow, QuotaAuditResult, QuotaRosterMember } from '../types.js';
@@ -311,7 +311,7 @@ export async function runQuotaAudit(
     logger.info(`Quota audit: not Saturday ≥${AUDIT_HOUR_ET}:00 ET and not forced — skipping.`);
     return;
   }
-  const dryRun = process.env.QUOTA_DRY_RUN?.toLowerCase() === 'true';
+  const dryRun = config.notify.dryRun || process.env.QUOTA_DRY_RUN?.toLowerCase() === 'true';
   const quota = config.sponsorship.weeklyQuota;
   const weekEndOverride = process.env.QUOTA_WEEK_END?.trim();
   if (weekEndOverride && !/^\d{4}-\d{2}-\d{2}$/.test(weekEndOverride)) {
@@ -363,13 +363,19 @@ export async function runQuotaAudit(
     logger.warn('Quota audit: MAINTAINER_SLACK_ID is not set — audit recorded in Notion, no DM sent.');
     return;
   }
-  if (isQuietHoursET()) {
-    logger.info('Quota audit: quiet hours (21:00–09:00 ET) — audit recorded in Notion, no DM sent.');
-    return;
-  }
+  if (!(await notify.canSend('sponsor.quota_audit', { force }))) return;
   if (!(await claimJobRun('sponsor-quota-audit', window.weekEndIso))) return;
-  await dmMaintainer(makeSlackClient(), text);
-  logger.info(`Quota audit: sent to the maintainer (${results.filter((r) => !r.met).length} below quota).`);
+  const below = results.filter((r) => !r.met).length;
+  const { outcome } = await notify.send(makeSlackClient(), {
+    type: 'sponsor.quota_audit',
+    subject: `week-ending-${window.weekEndIso}`,
+    recipient: config.notify.maintainerSlackId,
+    text,
+    summary: `Sponsor quota: ${below} of ${results.length} below quota`,
+    force,
+  });
+  if (outcome === 'failed') process.exitCode = 1;
+  logger.info(`Quota audit: DM to the maintainer ${outcome} (${below} below quota).`);
 }
 
 // Entrypoint when run directly (GitHub Actions).

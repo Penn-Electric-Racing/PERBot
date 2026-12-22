@@ -94,6 +94,10 @@ export async function claimOnce(key: string, job: string): Promise<boolean> {
     logger.info(`Job log: "${key}" already claimed — skipping.`);
     return false;
   }
+  if (config.notify.dryRun) {
+    logger.info(`Job log (dry run): would claim "${key}".`);
+    return true;
+  }
   await client.pages.create({
     parent: { type: 'data_source_id', data_source_id: dsId },
     properties: {

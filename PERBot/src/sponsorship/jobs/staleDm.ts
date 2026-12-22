@@ -1,3 +1,5 @@
+import { config } from '../../config.js';
+import * as notify from '../../notify/index.js';
 import { logger } from '../../utils/logger.js';
 import { claimJobRun, isPaused, isSlotOpenET } from '../../utils/schedule.js';
 import { daysUntil, isoAddDays, todayIsoET } from '../dates.js';
@@ -164,7 +166,8 @@ export async function runStaleDm(force = process.env.FORCE_STALE_DM?.toLowerCase
     return;
   }
   // STALE_DRY_RUN=true logs each DM and makes no writes: no Slack, no Notion stamps or releases, no schema change.
-  const dryRun = process.env.STALE_DRY_RUN?.toLowerCase() === 'true';
+  const dryRun = config.notify.dryRun || process.env.STALE_DRY_RUN?.toLowerCase() === 'true';
+  if (!dryRun && !(await notify.canSend('sponsor.stale', { force }))) return;
   // Late-tolerant gate + two DST crons ⇒ dedupe via the Job Log (DM jobs can't read DM history).
   if (!force && !dryRun && !(await claimJobRun('sponsor-stale-dm'))) return;
 
@@ -237,8 +240,27 @@ export async function runStaleDm(force = process.env.FORCE_STALE_DM?.toLowerCase
       continue;
     }
 
-    // Post straight to the user ID — Slack opens the DM (needs only chat:write).
-    await client.chat.postMessage({ channel: slackUserId, text, blocks, unfurl_links: false });
+    const counts = [
+      deals.overdue.length && `${deals.overdue.length} overdue`,
+      deals.cold.length && `${deals.cold.length} gone cold`,
+      deals.claims.length && `${deals.claims.length} claimed but not contacted`,
+      deals.released.length && `${deals.released.length} released`,
+    ].filter(Boolean);
+    const { outcome, shadow } = await notify.send(client, {
+      type: 'sponsor.stale',
+      subject: 'weekly',
+      recipient: slackUserId,
+      text,
+      blocks,
+      summary: `Sponsor deals: ${counts.join(', ')}. See them with /sponsor me`,
+      force,
+    });
+    if (outcome === 'failed') process.exitCode = 1;
+    // "Asked" means the owner saw it: a claim is released a week after the ask.
+    if (outcome !== 'sent' || shadow) {
+      logger.info(`Stale DM: ${shadow ? 'shadow copy only' : outcome} for ${notionUser.name || slackUserId}.`);
+      continue;
+    }
     // Stamp after sending: a crash before this re-asks next week, which beats never asking.
     for (const d of coldShown) await notion.stampColdAsked(d.id, today);
     for (const d of claimsShown) await notion.stampReleaseAsked(d.id, today);

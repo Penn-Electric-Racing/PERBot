@@ -17,7 +17,7 @@ import {
   SubsystemContent,
   TimelineChanges,
 } from './notionWriter.js';
-import { notesSkipReason } from './notesGate.js';
+import { notesDate, notesSkipReason } from './notesGate.js';
 
 async function main(): Promise<void> {
   const skip = notesSkipReason();
@@ -30,7 +30,7 @@ async function main(): Promise<void> {
   // failed Wednesday cron (noon ET anchor avoids UTC day-boundary drift).
   const noteDate = process.env.NOTES_DATE
     ? new Date(`${process.env.NOTES_DATE}T12:00:00-04:00`)
-    : new Date();
+    : notesDate();
 
   // Idempotency: if a meeting page for this date already exists, don't create another one
   const existingPageUrl = await findExistingMeetingPageForToday(noteDate);

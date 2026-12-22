@@ -21,6 +21,8 @@
     "job:sponsor-digest": "tsx src/sponsorship/jobs/weeklyDigest.ts",
     "job:sponsor-quota": "tsx src/sponsorship/jobs/quotaAudit.ts",
     "job:ops-digest": "tsx src/opsTasks/digest.ts",
+    "job:scorecard": "tsx src/notify/scorecard.ts",
+    "notify:setup": "tsx src/notify/setup.ts",
     "job:dep-map": "tsx src/depMap/job.ts",
     "benbuys:prep": "tsx src/benbuys/cli.ts prep",
     "benbuys:email": "tsx src/benbuys/cli.ts email",

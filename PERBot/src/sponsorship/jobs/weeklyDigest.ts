@@ -1,4 +1,5 @@
 import { config } from '../../config.js';
+import * as notify from '../../notify/index.js';
 import { logger } from '../../utils/logger.js';
 import { claimJobRun, isPaused, isSlotOpenET } from '../../utils/schedule.js';
 import { daysUntil, todayIsoET } from '../dates.js';
@@ -69,7 +70,8 @@ export async function runWeeklyDigest(force = process.env.FORCE_DIGEST?.toLowerC
     return;
   }
   // Late-tolerant gate + two DST crons ⇒ dedupe via the Job Log (DM jobs can't read DM history).
-  const dryRun = process.env.DIGEST_DRY_RUN?.toLowerCase() === 'true';
+  const dryRun = config.notify.dryRun || process.env.DIGEST_DRY_RUN?.toLowerCase() === 'true';
+  if (!dryRun && !(await notify.canSend('sponsor.weekly_digest', { force }))) return;
   if (!force && !dryRun && !(await claimJobRun('sponsor-weekly-digest'))) return;
 
   const client = makeSlackClient();
@@ -154,8 +156,17 @@ export async function runWeeklyDigest(force = process.env.FORCE_DIGEST?.toLowerC
       logger.info(`Weekly digest (dry run) → ${notionUser.name || slackUserId}:\n${text}`);
       continue;
     }
-    await client.chat.postMessage({ channel: slackUserId, text, blocks, unfurl_links: false });
-    logger.info(`Weekly digest: sent to ${notionUser.name || slackUserId}.`);
+    const { outcome } = await notify.send(client, {
+      type: 'sponsor.weekly_digest',
+      subject: 'weekly',
+      recipient: slackUserId,
+      text,
+      blocks,
+      summary: `Sponsorship digest: ${myActive.length} active deal${myActive.length === 1 ? '' : 's'}, team at ${pct}% of goal`,
+      force,
+    });
+    if (outcome === 'failed') process.exitCode = 1;
+    logger.info(`Weekly digest: ${outcome} for ${notionUser.name || slackUserId}.`);
   }
 }
 

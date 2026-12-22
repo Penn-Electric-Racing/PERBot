@@ -18,6 +18,7 @@ import { contextForResult, searchIndex } from './services/search.js';
 import { answerPurchasing, buildPurchasingBlocks } from './purchasing/answer.js';
 import { answerFromSources, chatReply, classifyMention, summarizeThread, type ThreadMessage } from './services/llm.js';
 import { buildResultBlocks } from './services/slack-format.js';
+import { registerNotifyActions } from './notify/actions.js';
 import { registerOpsTaskActions } from './opsTasks/actions.js';
 import { assignFromMention, registerAssignCommand, registerAssignShortcut } from './opsTasks/assign.js';
 import { registerSponsorActions } from './sponsorship/actions.js';
@@ -495,6 +496,7 @@ app.event('app_mention', async ({ event, client, context }) => {
   }
 });
 
+registerNotifyActions(app);
 registerSponsorCommands(app);
 registerOpsTaskActions(app);
 registerAssignCommand(app);

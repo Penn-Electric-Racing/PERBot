@@ -1,6 +1,8 @@
 import type { WebClient } from '@slack/web-api';
+import { config } from '../../config.js';
+import * as notify from '../../notify/index.js';
 import { logger } from '../../utils/logger.js';
-import { claimOnce, isQuietHoursET, nowET } from '../../utils/schedule.js';
+import { claimOnce, nowET } from '../../utils/schedule.js';
 import { replyDealBlocks } from '../dealBlocks.js';
 import { fetchSlackDirectory, notionUserToSlackId } from '../identity.js';
 import { SponsorNotion } from '../notion.js';
@@ -13,6 +15,7 @@ export interface ReplyDmDeps {
   notion?: Pick<SponsorNotion, 'queryReplyPending' | 'listNotionUsers' | 'clearReplyPending'>;
   claim?: (key: string, job: string) => Promise<boolean>;
   now?: Date;
+  gate?: notify.GateDeps;
 }
 
 /**
@@ -24,16 +27,15 @@ export interface ReplyDmDeps {
  * Idempotency: clearing the flag after a successful DM makes re-runs a no-op, and a Job Log
  * claim per deal per ET day caps it at one DM a day however often the flow re-ticks the flag.
  * A flag that arrives after the day's DM, or in quiet hours, stays set for the 9am run. If a
- * deal has DRIs but every DM throws, the flag stays set and the next day's run retries (the
+ * deal has DRIs but every DM fails, the flag stays set and the next day's run retries (the
  * day's claim is already spent); if no DRI is reachable at all, the flag is cleared (with a
  * warning) so it can't loop.
  */
 export async function runReplyDm(deps: ReplyDmDeps = {}): Promise<void> {
   const now = deps.now ?? new Date();
-  if (isQuietHoursET(now)) {
-    logger.info('Reply DM: quiet hours (21:00–09:00 ET) — leaving flags for the morning run.');
-    return;
-  }
+  const gate = { now, ...deps.gate };
+  // Quiet hours (or muted): leave the flags for a later run.
+  if (!(await notify.canSend('sponsor.reply', gate))) return;
   const client = deps.client ?? makeSlackClient();
   const notion = deps.notion ?? new SponsorNotion();
   const claim = deps.claim ?? claimOnce;
@@ -68,27 +70,26 @@ export async function runReplyDm(deps: ReplyDmDeps = {}): Promise<void> {
     }
 
     for (const slackUserId of recipients) {
-      try {
-        // Post straight to the user ID — Slack opens the DM automatically, so this needs
-        // only `chat:write` (not the `im:write` that conversations.open requires).
-        const text =
-          `:incoming_envelope: *${deal.company}* just replied to your outreach — follow up soon! ` +
-          `<${deal.url}|Open the deal>`;
-        await client.chat.postMessage({ channel: slackUserId, text, blocks: replyDealBlocks(deal, slackUserId, text), unfurl_links: false });
-        sent++;
-      } catch (err) {
-        logger.error(`Reply DM: failed to DM DRI for ${deal.company}`, err);
-      }
+      const text =
+        `:incoming_envelope: *${deal.company}* just replied to your outreach — follow up soon! ` +
+        `<${deal.url}|Open the deal>`;
+      const { outcome } = await notify.send(
+        client,
+        { type: 'sponsor.reply', subject: deal.id, recipient: slackUserId, text, blocks: replyDealBlocks(deal, slackUserId, text) },
+        gate
+      );
+      if (outcome === 'sent') sent++;
     }
 
     // Clear the flag when we sent at least one DM, or when there was no one to DM at all
-    // (so it can't loop). Leave it set only when DRIs resolved but every send failed.
+    // (so it can't loop). Leave it set only when DRIs resolved but nothing was sent.
+    if (config.notify.dryRun) continue;
     if (sent > 0 || recipients.length === 0) {
       await notion.clearReplyPending(deal.id);
       if (sent === 0) logger.warn(`Reply DM: ${deal.company} had no reachable DRI — flag cleared, no DM sent.`);
       else logger.info(`Reply DM: notified ${sent} DRI(s) for ${deal.company}.`);
     } else {
-      logger.warn(`Reply DM: all DMs failed for ${deal.company} — leaving flag set to retry.`);
+      logger.warn(`Reply DM: nothing sent for ${deal.company} — leaving flag set to retry.`);
     }
   }
 }

@@ -3,8 +3,9 @@ import type { WebClient } from '@slack/web-api';
 import { config } from '../config.js';
 import { indexNotionUsers, slackUserToNotionId, type Indexed } from '../sponsorship/identity.js';
 import { resolveChannelId } from '../sponsorship/jobs/shared.js';
+import * as notify from '../notify/index.js';
 import { logger } from '../utils/logger.js';
-import { dmMaintainer } from '../utils/maintainer.js';
+import { isQuietHoursET } from '../utils/schedule.js';
 import {
   ARRIVAL_ACTION_IDS,
   ARRIVAL_ACTION_RE,
@@ -84,7 +85,7 @@ const breaker = new FailureBreaker();
 
 async function alertMaintainer(client: WebClient, message: string): Promise<void> {
   const text = `:warning: Package photos are failing. PERBot has gone quiet in the arrivals channel until one works.\n> ${message.slice(0, 500)}`;
-  await dmMaintainer(client, text).catch((err) => logger.warn('Arrivals: could not DM the maintainer', err));
+  await notify.send(client, { type: 'maintainer.failure', subject: 'arrivals', recipient: config.notify.maintainerSlackId, text });
 }
 
 /** Keep the dedupe memory bounded: drop the oldest entry past 500. */
@@ -344,15 +345,10 @@ async function sweep(client: WebClient): Promise<void> {
 }
 
 // --- Reminders -----------------------------------------------------------------------------------
-// A card nobody tapped for 4 hours: DM its order's requesters once (9am–10pm Eastern), and note it on
+// A card nobody tapped for 4 hours: DM its order's requesters once (9am–9pm Eastern), and note it on
 // the card — the note doubles as the "already reminded" marker, so restarts don't re-send.
 
 const REMIND_AFTER_MS = 4 * 3_600_000;
-
-function waking(now = new Date()): boolean {
-  const hour = Number(now.toLocaleString('en-US', { hour: 'numeric', hour12: false, timeZone: 'America/New_York' }));
-  return hour >= 9 && hour < 22;
-}
 
 /** Insert `block` right after the block with `afterId`. */
 function insertAfter(blocks: any[], afterId: string, block: any): any[] {
@@ -361,7 +357,7 @@ function insertAfter(blocks: any[], afterId: string, block: any): any[] {
 }
 
 async function remindStale(client: WebClient, channel: string, threads: any[][], bot: string | null): Promise<void> {
-  if (!bot || !waking()) return;
+  if (!bot || isQuietHoursET()) return;
   const cutoff = (Date.now() - REMIND_AFTER_MS) / 1000;
   const replies = new Map<string, any>();
   for (const thread of threads) for (const m of thread) if (m?.bot_id === bot && Number(m.ts) < cutoff && Array.isArray(m.blocks)) replies.set(m.ts, m);
@@ -382,14 +378,16 @@ async function remindStale(client: WebClient, channel: string, threads: any[][],
       if (!order) continue; // marked in Notion meanwhile
       const targets = [...new Set(order.rows.flatMap((r) => r.pointOfContact).map((n) => people!.get(n)).filter((id): id is string => !!id))].slice(0, 3);
       const link = await client.chat.getPermalink({ channel, message_ts: m.ts }).then((r: any) => (r?.permalink as string) ?? null, () => null);
+      const reminded: string[] = [];
       for (const target of targets) {
-        await client.chat.postMessage({ channel: target, text: reminderDm(order, link), unfurl_links: false }).catch((err) => logger.warn(`Arrivals: reminder DM to ${target} failed`, err));
+        const { outcome } = await notify.send(client, { type: 'arrivals.unconfirmed', subject: order.key, recipient: target, text: reminderDm(order, link) });
+        if (outcome === 'sent') reminded.push(target);
       }
-      const note = targets.length
-        ? `:bell: Reminded ${targets.map((t) => `<@${t}>`).join(', ')} by DM`
+      const note = reminded.length
+        ? `:bell: Reminded ${reminded.map((t) => `<@${t}>`).join(', ')} by DM`
         : ':bell: Still unconfirmed — mark it in Notion if it’s ours';
       blocks = insertAfter(blocks, b.block_id, { type: 'context', block_id: `arrival_reminded:${index}`, elements: [{ type: 'mrkdwn', text: note }] });
-      logger.info(`Arrivals: reminded ${targets.length} requester(s) about ${m.ts} card ${index}.`);
+      logger.info(`Arrivals: reminded ${reminded.length} requester(s) about ${m.ts} card ${index}.`);
     }
     if (blocks !== m.blocks) await client.chat.update({ channel, ts: m.ts, text: m.text ?? 'Package arrived', blocks }).catch((err) => logger.warn('Arrivals: could not note the reminder', err));
   }
@@ -471,9 +469,7 @@ async function dmRequesters(client: WebClient, rows: ArrivalRow[], ctx: { clicke
     }
   }
   for (const [slackId, theirs] of byPerson) {
-    await client.chat
-      .postMessage({ channel: slackId, text: arrivalDm(theirs, ctx), unfurl_links: false })
-      .catch((err) => logger.warn(`Arrivals: could not DM ${slackId}`, err));
+    await notify.sendWhenAwake(client, { type: 'arrivals.arrived', subject: theirs[0]!.id, recipient: slackId, text: arrivalDm(theirs, ctx) });
   }
 }
 

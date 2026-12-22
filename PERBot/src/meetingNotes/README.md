@@ -6,8 +6,8 @@ Creates the weekly Mechanical Meeting Notes page in Notion for leads to fill in.
 
 Every Wednesday from 11am ET, PERBot creates a "MM/DD Mechanical Meeting" page under REV12
 Mechanical Meeting Notes, with empty sections for each subsystem. Leads write their updates
-straight into the page. GitHub cron often fires hours late, so any run later that Wednesday still
-creates it; once the page exists, later runs do nothing.
+straight into the page. GitHub cron often fires hours late, so any run later that Wednesday, or
+before noon on Thursday, still creates it (dated Wednesday); once the page exists, later runs do nothing.
 
 No page is created while `PERBOT_PAUSE_UNTIL` (a GitHub Actions repository variable, `YYYY-MM-DD`)
 is in the future. A manual run ignores the pause and the day check.

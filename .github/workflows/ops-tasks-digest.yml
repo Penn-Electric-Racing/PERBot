@@ -46,6 +46,9 @@ jobs:
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           PERBOT_PAUSE_UNTIL: ${{ vars.PERBOT_PAUSE_UNTIL }}
+          MAINTAINER_SLACK_ID: ${{ vars.MAINTAINER_SLACK_ID || secrets.MAINTAINER_SLACK_ID }}
+          NOTION_MESSAGE_TYPES_DS_ID: ${{ vars.NOTION_MESSAGE_TYPES_DS_ID }}
+          NOTION_MESSAGE_LOG_DS_ID: ${{ vars.NOTION_MESSAGE_LOG_DS_ID }}
           NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
           FORCE_OPS_DIGEST: ${{ inputs.force }}
           OPS_DIGEST_DRY_RUN: ${{ inputs.dry_run }}

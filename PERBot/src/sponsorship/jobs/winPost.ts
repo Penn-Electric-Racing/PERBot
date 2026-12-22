@@ -1,5 +1,6 @@
 import type { WebClient } from '@slack/web-api';
 import { config } from '../../config.js';
+import * as notify from '../../notify/index.js';
 import { logger } from '../../utils/logger.js';
 import { claimOnce } from '../../utils/schedule.js';
 import { fetchSlackDirectory, Indexed, notionUserToSlackId } from '../identity.js';
@@ -98,6 +99,7 @@ export async function announceWinIfNew(
   contextNote = ''
 ): Promise<boolean> {
   const meta = winMeta(deal);
+  if (!(await notify.canSend('sponsor.win', { toChannel: true }))) return false; // muted: don't use up the claim
   // Durable dedupe first — this is the one that holds once the post leaves the channel's
   // recent history. Claimed before posting, so a failed post is a missed win, never a re-post.
   if (!(await claimOnce(winClaimKey(deal), 'sponsor-win'))) return false; // already announced
@@ -121,7 +123,9 @@ export async function announceWinIfNew(
     contextLine +
     `We're now at *${fmtUsd(totalUsd)} / ${fmtUsd(goal)}* (${pct}%) toward the semester goal. ${closing}`;
 
-  await client.chat.postMessage({ channel: channelId, text, unfurl_links: false, metadata: metadataFor(meta) });
+  const { outcome } = await notify.send(client, { type: 'sponsor.win', subject: deal.id, channel: channelId, text, metadata: metadataFor(meta) });
+  if (outcome === 'failed') throw new Error(`Win post for ${deal.company} failed to send.`);
+  if (outcome !== 'sent') return false;
   logger.info(`Win post: announced ${deal.company} (${deal.id}).`);
   return true;
 }
