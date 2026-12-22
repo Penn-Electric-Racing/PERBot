@@ -1,7 +1,7 @@
 import type { App } from '@slack/bolt';
 import { logger } from '../utils/logger.js';
-import { FEEDBACK_BLOCK_ID, messageLog, NOT_USEFUL_ACTION_ID } from './gate.js';
-import type { LogRow, MessageLog } from './log.js';
+import { FEEDBACK_BLOCK_ID, messageLog, NOT_USEFUL_ACTION_ID, USEFUL_ACTION_ID } from './gate.js';
+import type { Feedback, LogRow, MessageLog } from './log.js';
 
 /**
  * Buttons that count as acting on a message: every deal, Ops task, price and arrival button.
@@ -40,15 +40,19 @@ export function registerNotifyActions(app: App): void {
     await trackAction(body, actionId).catch((err) => logger.warn(`Notify: could not record ${actionId}`, err));
   });
 
-  app.action(NOT_USEFUL_ACTION_ID, async ({ ack, action, respond }) => {
-    await ack();
-    const whisper = (text: string) => respond({ response_type: 'ephemeral', replace_original: false, text });
-    try {
-      await messageLog().update(String((action as any)?.value ?? ''), { feedback: 'Not useful' });
-      await whisper('Thanks, noted. Messages like this get reviewed every week.');
-    } catch (err) {
-      logger.warn('Notify: could not save feedback', err);
-      await whisper('✗ Could not save that. Try again in a minute.');
-    }
-  });
+  const feedback = (actionId: string, value: Feedback, thanks: string) =>
+    app.action(actionId, async ({ ack, action, respond }) => {
+      await ack();
+      const whisper = (text: string) => respond({ response_type: 'ephemeral', replace_original: false, text });
+      try {
+        await messageLog().update(String((action as any)?.value ?? ''), { feedback: value });
+        await whisper(thanks);
+      } catch (err) {
+        logger.warn('Notify: could not save feedback', err);
+        await whisper('✗ Could not save that. Try again in a minute.');
+      }
+    });
+  feedback(NOT_USEFUL_ACTION_ID, 'Not useful', 'Thanks, noted. Messages like this get reviewed every week.');
+  // Only on shadow copies, which go to the maintainer.
+  feedback(USEFUL_ACTION_ID, 'Useful', 'Saved as Useful.');
 }

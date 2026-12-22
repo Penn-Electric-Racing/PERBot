@@ -61,6 +61,7 @@ export const messageLog = (): MessageLog => (defaultLog ??= new NotionMessageLog
 export const registry = (): Registry => (defaultRegistry ??= new NotionRegistry());
 
 export const NOT_USEFUL_ACTION_ID = 'notify_not_useful';
+export const USEFUL_ACTION_ID = 'notify_useful';
 export const FEEDBACK_BLOCK_ID = 'notify_feedback';
 const SLACK_MAX_BLOCKS = 50;
 
@@ -83,9 +84,12 @@ export async function canSend(type: string, deps: GateDeps & { force?: boolean; 
       ? 'paused'
       : t.status === 'Muted'
         ? 'muted'
-        : !deps.toChannel && isQuietHoursET(now)
-          ? 'quiet hours'
-          : null;
+        : t.status === 'Shadow' && !(deps.maintainer ?? config.notify.maintainerSlackId)
+          ? 'in Shadow, but MAINTAINER_SLACK_ID is not set'
+          : // A shadow copy of a channel post is a DM.
+            (!deps.toChannel || t.status === 'Shadow') && isQuietHoursET(now)
+            ? 'quiet hours'
+            : null;
   if (no) logger.info(`Notify: ${type} can't send now (${no}).`);
   return !no;
 }
@@ -164,7 +168,8 @@ export async function send(client: WebClient, msg: Message, deps: GateDeps = {})
   if (shadow) {
     const lead = `*Would send to ${await plainName(client, msg)}*`;
     text = `${lead}\n${text}`;
-    if (blocks) blocks = [{ type: 'section', text: { type: 'mrkdwn', text: lead } }, ...blocks];
+    // Leaves room for the lead and the feedback buttons under Slack's cap.
+    if (blocks) blocks = [{ type: 'section', text: { type: 'mrkdwn', text: lead } }, ...blocks.slice(0, SLACK_MAX_BLOCKS - 2)];
   }
   if (dryRun) {
     logger.info(`Notify (dry run): ${msg.type} → ${to}:\n${text}`);
@@ -173,7 +178,7 @@ export async function send(client: WebClient, msg: Message, deps: GateDeps = {})
 
   // Logged before sending, like claimOnce: a crash in between reads as sent, not as "send again".
   const rowId = await record({ ...base, channel: to, sentAt: now.toISOString() });
-  if (rowId && (msg.recipient || shadow)) blocks = withFeedback(text, blocks, rowId);
+  if (rowId && (msg.recipient || shadow)) blocks = withFeedback(text, blocks, rowId, shadow);
   try {
     const res: any = await client.chat.postMessage({
       channel: to,
@@ -209,16 +214,17 @@ async function plainName(client: WebClient, msg: Message): Promise<string> {
   return info?.user?.profile?.display_name || info?.user?.real_name || msg.recipient;
 }
 
-/** The message with a *Not useful* button at the end (left off if Slack's block cap leaves no room). */
-function withFeedback(text: string, blocks: any[] | undefined, rowId: string): any[] {
+/** The message with a *Not useful* button at the end, plus *Useful* on a shadow copy (left off if Slack's block cap leaves no room). */
+function withFeedback(text: string, blocks: any[] | undefined, rowId: string, shadow: boolean): any[] {
   const body = blocks ?? [{ type: 'section', text: { type: 'mrkdwn', text: text.slice(0, 3000) } }];
   if (body.length >= SLACK_MAX_BLOCKS) return body;
+  const button = (text: string, action_id: string) => ({ type: 'button', text: { type: 'plain_text', text }, action_id, value: rowId });
   return [
     ...body,
     {
       type: 'actions',
       block_id: FEEDBACK_BLOCK_ID,
-      elements: [{ type: 'button', text: { type: 'plain_text', text: 'Not useful' }, action_id: NOT_USEFUL_ACTION_ID, value: rowId }],
+      elements: [...(shadow ? [button('Useful', USEFUL_ACTION_ID)] : []), button('Not useful', NOT_USEFUL_ACTION_ID)],
     },
   ];
 }

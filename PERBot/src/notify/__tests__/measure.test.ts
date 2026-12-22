@@ -126,6 +126,14 @@ test('buildScorecard: shares only where there is a button, and nothing for an em
   assert.equal(buildScorecard(week, [logRow({ type: 'maintainer.scorecard' })], SEED_TYPES, [], MONDAY), null);
 });
 
+test('buildScorecard: useful share for shadow types, apart from recipients\' feedback', () => {
+  const copy = (feedback: any) => logRow({ sentAt: WED, intendedRecipient: 'U2', feedback });
+  const card = (rows: any[]) => buildScorecard(weekBefore(MONDAY), rows, SEED_TYPES, [], MONDAY)!;
+  const text = card([copy('Useful'), copy('Useful'), copy('Not useful'), copy(null)]);
+  assert.match(text, /\*sponsor\.stale\*: 0 sent, 4 in shadow \(67% useful, 3 rated\)$/m);
+  assert.match(card([copy(null)]), /1 in shadow \(none rated\)/);
+});
+
 const weeks = (...rows: any[][]) => [0, 1, 2].map((i) => ({ week: weekBefore(MONDAY, i + 1), rows: rows[i] ?? [] }));
 const muted = (w: ReturnType<typeof weeks>, types = SEED_TYPES) => typesToMute(types, w, MONDAY).map((t) => t.key);
 

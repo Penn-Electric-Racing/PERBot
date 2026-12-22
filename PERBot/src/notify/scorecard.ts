@@ -42,19 +42,25 @@ export interface TypeStats {
   acted: number;
   notUseful: number;
   shadow: number;
+  /** The maintainer's ratings of shadow copies. */
+  shadowUseful: number;
+  shadowNotUseful: number;
   /** Sent under 48 hours ago, so its answer may still come. */
   open: number;
 }
 
 export function statsFor(rows: LogRow[], now: Date): TypeStats {
-  const s: TypeStats = { sent: 0, held: 0, dropped: 0, failed: 0, acted: 0, notUseful: 0, shadow: 0, open: 0 };
+  const s: TypeStats = { sent: 0, held: 0, dropped: 0, failed: 0, acted: 0, notUseful: 0, shadow: 0, shadowUseful: 0, shadowNotUseful: 0, open: 0 };
   for (const r of rows) {
-    if (r.feedback === 'Not useful') s.notUseful++;
     if (r.outcome === 'Held') s.held++;
     else if (r.outcome === 'Dropped') s.dropped++;
     else if (r.outcome === 'Failed') s.failed++;
-    else if (r.intendedRecipient) s.shadow++;
-    else {
+    else if (r.intendedRecipient) {
+      s.shadow++;
+      if (r.feedback === 'Useful') s.shadowUseful++;
+      if (r.feedback === 'Not useful') s.shadowNotUseful++;
+    } else {
+      if (r.feedback === 'Not useful') s.notUseful++;
       s.sent++;
       const sentAt = Date.parse(r.sentAt ?? '');
       if (r.actedAt && Date.parse(r.actedAt) - sentAt <= ACTED_WITHIN_MS) s.acted++;
@@ -94,7 +100,10 @@ export function buildScorecard(week: Week, rows: LogRow[], types: MessageType[],
   const lines = keys.map((key) => {
     const s = statsFor(byType(rows, key), now);
     const parts = [`${s.sent} sent`];
-    if (s.shadow) parts.push(`${s.shadow} in shadow`);
+    if (s.shadow) {
+      const rated = s.shadowUseful + s.shadowNotUseful;
+      parts.push(`${s.shadow} in shadow (${rated ? `${Math.round((s.shadowUseful / rated) * 100)}% useful, ${rated} rated` : 'none rated'})`);
+    }
     if (s.held) parts.push(`${s.held} held`);
     if (s.dropped) parts.push(`${s.dropped} dropped`);
     if (s.failed) parts.push(`${s.failed} failed`);

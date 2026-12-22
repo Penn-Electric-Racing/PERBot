@@ -61,6 +61,30 @@ test('gate 3, shadow: only the maintainer gets it, with a plain name', async () 
   assert.equal(t.log.rows[0]!.intendedRecipient, 'U1');
 });
 
+test('gate 3, shadow: never reaches the recipient or channel, for any type', async () => {
+  const { SEED_TYPES } = await import('../registry.js');
+  for (const { key } of SEED_TYPES) {
+    const t = setup({ [key]: { status: 'Shadow' } });
+    await t.go({ ...STALE, type: key });
+    await t.go({ type: key, subject: 'x', channel: 'C1', text: 'hi' });
+    assert.deepEqual(t.posts.map((p) => p.channel), ['U_MAINT', 'U_MAINT'], key);
+  }
+});
+
+test('gate 3, shadow: has both feedback buttons, and fits a full message in 50 blocks', async () => {
+  const t = setup({ 'sponsor.stale': { status: 'Shadow' } });
+  await t.go({ ...STALE, blocks: Array(50).fill({ type: 'divider' }) });
+  assert.equal(t.posts[0].blocks.length, 50);
+  assert.deepEqual(t.posts[0].blocks.at(-1).elements.map((e: any) => [e.action_id, e.value]), [['notify_useful', 'row1'], ['notify_not_useful', 'row1']]);
+});
+
+test('canSend: a shadowed channel post waits for morning, and needs a maintainer', async () => {
+  const { deps } = setup({ 'sponsor.win': { status: 'Shadow' } });
+  assert.equal(await canSend('sponsor.win', { ...deps, toChannel: true }), true);
+  assert.equal(await canSend('sponsor.win', { ...deps, toChannel: true, now: NIGHT }), false);
+  assert.equal(await canSend('sponsor.win', { ...deps, toChannel: true, maintainer: '' }), false);
+});
+
 test('gate 3, shadow: never falls back to the recipient when there is no maintainer', async () => {
   const t = setup({ 'sponsor.stale': { status: 'Shadow' } });
   assert.equal((await t.go(STALE, { maintainer: '' })).outcome, 'dropped');
