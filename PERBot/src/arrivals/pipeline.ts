@@ -2,7 +2,7 @@ import type { WebClient } from '@slack/web-api';
 import { config } from '../config.js';
 import { buildReply, type People, type Reply } from './blocks.js';
 import { scanPhotos, type SlipImage } from './extract.js';
-import { resolveScan, type Picker } from './resolve.js';
+import { linkedPageIds, resolveLinked, resolveScan, type Picker } from './resolve.js';
 import type { ArrivalRow, Resolution, Scan } from './types.js';
 
 /**
@@ -41,6 +41,13 @@ export interface DeliveryResult {
 }
 
 export async function processDelivery(msg: DeliveryMessage, openRows: ArrivalRow[], picker?: Picker): Promise<DeliveryResult> {
+  if (msg.correction) {
+    const linked = resolveLinked(linkedPageIds(msg.text), openRows);
+    if (linked.length) {
+      const scan: Scan = { scene: 'contents', legible: true, packages: [] };
+      return { scan, resolutions: linked, reply: buildReply(scan, linked, { u: msg.user, ts: msg.ts, inThread: msg.inThread, text: msg.text, people: msg.people, correction: true }) };
+    }
+  }
   const scan = await scanPhotos(msg.images, { text: msg.text, parentText: msg.parentText });
   const all = await resolveScan(scan, openRows, new Date(Number(msg.ts) * 1000), [msg.parentText, msg.text].filter(Boolean).join('\n'), picker, msg.rejected);
   const resolutions = all.filter((r) => !msg.carded?.has(resolutionKey(r) ?? ''));

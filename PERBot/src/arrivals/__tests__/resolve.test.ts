@@ -4,7 +4,8 @@ import { arrivalDm, buildReply, guessCard, replaceCard, rowDetail, settleCard, t
 import { addresseeMatches, eligibleRows, groupOrders, ordersForVendor, rankOrders } from '../orders.js';
 import { buildPickPrompt, groundPicks, isGeneric, parsePicks, stem } from '../pick.js';
 import { threadOrders } from '../slack.js';
-import { resolvePackage, resolveScan, type Picker } from '../resolve.js';
+import { linkedPageIds, resolvePackage, resolveScan, type Picker } from '../resolve.js';
+import { processDelivery } from '../pipeline.js';
 import type { Scan } from '../types.js';
 import { BASE, line, pkg, row } from './helpers.js';
 
@@ -415,4 +416,41 @@ test('corrections: "@PERBot <what’s inside>" may get a vendor guess even in a 
 test('rowDetail: the vendor-facing description, never a price, nothing when it just repeats the name', () => {
   assert.equal(rowDetail(row({ partNumber: 'X', name: 'Boards', sanitizedDescription: 'Boards' })), null);
   assert.equal(rowDetail(row({ partNumber: 'X', name: 'Boards', sanitizedDescription: 'BMS and Dash $ 1,204.50 total' })), 'BMS and Dash total');
+});
+
+test('rowDetail: never quotes a description holding a vendor login', () => {
+  for (const d of ['Acme username / password - “team@example.com” / “hunter2"', 'login: team, pw: hunter2', 'team@example.com hunter2, saved carts'])
+    assert.equal(rowDetail(row({ partNumber: 'X', name: 'Order', sanitizedDescription: d })), null, d);
+});
+
+const DEC22 = new Date('2026-12-22T17:29:00Z');
+const OSHCUT = [
+  row({ id: '42a560bc-c039-8167-84b0-ff83b7481d71', partNumber: '12/2 Oshcut order', name: '12/2 Oshcut order', vendor: 'Oshcut', runId: 'PERPO-1', submittedAt: '2026-12-02', orderedAt: '2026-12-02T15:53:00Z' }),
+  // No vendor set in Notion: only the link says who it is.
+  row({ id: '433560bc-c039-81d1-a8a3-e519ce86f347', partNumber: '12/11 oshcut order', name: '12/11 oshcut order', vendor: '', link: 'https://app.oshcut.com/account/saved-carts', runId: 'PERPO-2', submittedAt: '2026-12-11', orderedAt: '2026-12-14T17:56:00Z' }),
+];
+
+test('12/22 Oshcut slip: both open orders are offered when no part name matches', async () => {
+  const res = await resolvePackage(pkg([], { vendor: 'Oshcut', itemHints: ['Gusset', 'ClevisMount'] }), OSHCUT, DEC22, '', noPick);
+  assert.equal(res[0]!.kind, 'choose');
+  if (res[0]!.kind === 'choose') assert.deepEqual(res[0]!.orders.map((o) => o.runId), ['PERPO-2', 'PERPO-1']);
+});
+
+test('linkedPageIds: Slack-wrapped Notion links only', () => {
+  const id = '42a560bcc039816784b0ff83b7481d71';
+  assert.deepEqual(linkedPageIds(`<https://app.notion.com/p/penn-electric-racing/12-2-Oshcut-order-${id}?source=copy_link>`), [id]);
+  assert.deepEqual(linkedPageIds(`<https://www.notion.so/${id}|12/2 order>`), [id]);
+  assert.deepEqual(linkedPageIds(`<https://www.notion.so/a7d560bcc03982da8789016dc965c90a?v=1&amp;p=${id}&amp;pm=s>`), [id]);
+  assert.deepEqual(linkedPageIds(`https://example.com/${id} oshcut`), []);
+});
+
+test('a correction with an order link gets that order, without reading the photo', async () => {
+  const { reply, resolutions } = await processDelivery(
+    { ts: '1797960557.415379', user: 'U1', inThread: true, images: [], correction: true, text: '<https://app.notion.com/p/12-2-Oshcut-order-42a560bcc039816784b0ff83b7481d71?source=copy_link>' },
+    OSHCUT
+  );
+  assert.equal(resolutions.length, 1);
+  assert.match(JSON.stringify(reply), /12\/2 Oshcut order/);
+  assert.doesNotMatch(JSON.stringify(reply), /12\/11/);
+  assert.ok(reply!.blocks.some((b) => b.type === 'actions'));
 });

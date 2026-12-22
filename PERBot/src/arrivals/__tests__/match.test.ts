@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeValue, encodeValue, leadTimeLine, packageKey, settleBlocks, targetIds, theseValue } from '../blocks.js';
 import { parseScan } from '../extract.js';
-import { matchSlip, partCodes, vendorKey } from '../match.js';
+import { linkVendorKey, matchSlip, partCodes, rowVendorKey, vendorKey } from '../match.js';
+import { ArrivalsNotion, parseArrivalRow } from '../notion.js';
 import { BASE, line, pkg, row } from './helpers.js';
 
 test('vendorKey: spellings collapse; unaliased vendors key on their first word', () => {
@@ -133,4 +134,47 @@ test('leadTimeLine, settleBlocks (one package only), packageKey', () => {
 
   assert.equal(packageKey(pkg([], { trackingNumbers: ['1z 999 aa'] })), 'digikey:1Z999AA');
   assert.equal(packageKey(pkg([])), null);
+});
+
+test('linkVendorKey: the domain names the vendor, not its subdomain', () => {
+  const keys = {
+    'https://app.oshcut.com/account/saved-carts': 'oshcut',
+    'https://app.sendcutsend.com/x': 'sendcutsend',
+    'https://cart.jlcpcb.com/quote': 'jlcpcb',
+    'https://punchout.digikey.com/': 'digikey',
+    'https://us.rs-online.com/product': 'rs',
+    'https://www.mcmaster.com/91251A540': 'mcmaster',
+    'https://www.example.co.uk/a': 'example',
+    'https://a.co/d/1': 'amazon',
+    'https://mou.sr/3x': 'mouser',
+    'not a link': '',
+  };
+  for (const [link, key] of Object.entries(keys)) assert.equal(linkVendorKey(link), key, link);
+  // The named vendor wins over the link.
+  assert.equal(rowVendorKey(row({ partNumber: 'A', vendor: 'Oshcut', link: 'https://mail.google.com/x' })), 'oshcut');
+});
+
+test('ArrivalsNotion: vendor comes from Vendor Relation, read once; a failed read falls back to blank', async () => {
+  const page = { id: 'row-1', properties: { 'Vendor Relation': { type: 'relation', relation: [{ id: 'v-1' }] } } };
+  assert.equal(parseArrivalRow(page).vendor, '');
+  let vendorReads = 0;
+  const fake = (fail: boolean) => ({
+    dataSources: {
+      retrieve: async () => ({ properties: { 'Vendor Relation': { type: 'relation', relation: { data_source_id: 'vendors' } } } }),
+      query: async ({ data_source_id }: any) => {
+        if (data_source_id !== 'vendors') return { results: [page] };
+        vendorReads++;
+        if (fail) throw new Error('no access');
+        return { results: [{ id: 'v-1', properties: { Name: { type: 'title', title: [{ plain_text: 'Oshcut' }] } } }] };
+      },
+    },
+  });
+  const notion = new ArrivalsNotion('x', 'purchasing');
+  (notion as any).client = fake(false);
+  assert.equal((await notion.openRows())[0]!.vendor, 'Oshcut');
+  await notion.openRows();
+  assert.equal(vendorReads, 1);
+  const broken = new ArrivalsNotion('x', 'purchasing');
+  (broken as any).client = fake(true);
+  assert.equal((await broken.openRows())[0]!.vendor, '');
 });

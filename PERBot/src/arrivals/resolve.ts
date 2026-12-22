@@ -30,6 +30,33 @@ function pickToMatch(pick: Pick): SlipMatch {
   };
 }
 
+/** Notion page ids (undashed) linked in a message: ".../12-2-Oshcut-order-<id>?source=…", or a row peeked over a view ("?p=<id>"). */
+export function linkedPageIds(text: string): string[] {
+  const ids = new Set<string>();
+  for (const [raw] of text.matchAll(/https?:\/\/[^\s<>|]+/g)) {
+    try {
+      const url = new URL(raw.replace(/&amp;/g, '&'));
+      if (!/(^|\.)notion\.(so|com|site)$/i.test(url.hostname)) continue;
+      const id = (url.searchParams.get('p') ?? url.pathname).replace(/-/g, '').match(/[0-9a-f]{32}(?=\/?$)/i)?.[0];
+      if (id) ids.add(id.toLowerCase());
+    } catch {
+      // not a URL after all
+    }
+  }
+  return [...ids];
+}
+
+/** Someone pasted the order's Notion link: that's the answer, no photo reading or guessing needed. One card per order. */
+export function resolveLinked(ids: string[], openRows: ArrivalRow[]): Resolution[] {
+  const wanted = new Set(ids);
+  return groupOrders(openRows).flatMap((o): Resolution[] => {
+    const rows = o.rows.filter((r) => wanted.has(r.id.replace(/-/g, '').toLowerCase()));
+    if (!rows.length) return [];
+    const match: SlipMatch = { confidence: 'strong', runId: o.runId, orderRows: o.rows, matchedRows: rows, lines: [] };
+    return [{ pkg: 0, kind: 'match', match, evidence: 'you linked it in Notion', key: o.key }];
+  });
+}
+
 type Unindexed = Resolution extends infer R ? (R extends any ? Omit<R, 'pkg'> : never) : never;
 
 export async function resolvePackage(

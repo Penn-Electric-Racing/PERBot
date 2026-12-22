@@ -240,12 +240,16 @@ function option(row: ArrivalRow): any {
   return { text: { type: 'mrkdwn', text }, value: compact(row.id) };
 }
 
+const CREDENTIALS = /pass\s?-?(?:word|code|wd)|\bp(?:w|wd)\b|\buser\s?-?(?:name|id)\b|\blog\s?-?in\b|\bcredentials?\b|\S@\S+\.\w/i;
+
 /**
  * What a generic row ("JLCPCB Boards") actually holds: its sanitized description (the text that goes
  * to the vendor, so nothing internal), never anything that looks like a price. Null when there's
- * nothing beyond the name.
+ * nothing beyond the name, or when it holds a login: people put the vendor account's password there
+ * for whoever places the order, and a card would post it to the whole channel.
  */
 export function rowDetail(row: ArrivalRow): string | null {
+  if (CREDENTIALS.test(row.sanitizedDescription)) return null;
   const text = clean(row.sanitizedDescription.replace(/\$\s?\d[\d,.]*/g, ''), 90);
   if (!text || text.toLowerCase() === clean(row.name, 90).toLowerCase()) return null;
   return text;
