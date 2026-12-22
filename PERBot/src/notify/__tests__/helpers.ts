@@ -59,6 +59,7 @@ export function fakeSlack(opts: { fail?: boolean } = {}) {
         return { ts: `${posts.length}.0`, channel: `D_${m.channel}` };
       },
     },
+    conversations: { info: async () => ({ channel: { name: 'operations' } }) },
     users: { info: async () => ({ user: { profile: { display_name: 'Priya' } } }) },
   };
   return { client, posts };

@@ -6,7 +6,7 @@ Checks, in order; the first that applies decides:
 
 1. **Paused** (`PERBOT_PAUSE_UNTIL`): reminders are dropped.
 2. **Muted** in PERBot Message Types: dropped.
-3. **Shadow**: sent to the maintainer instead.
+3. **Shadow**: sent to the maintainer instead, marked "Would send to <name>" with *Useful* and *Not useful* buttons. The recipient gets nothing. The scorecard reports the share rated useful.
 4. **Duplicate**: same type, subject and recipient inside the type's cooldown. Dropped.
 5. **Quiet hours** (9pm–9am ET): DMs are held.
 6. **Budget**: two reminder DMs per person in seven days. Held, and listed in their next Sunday Ops digest.
