@@ -69,8 +69,8 @@ export const config = {
   },
   openai: {
     apiKey: process.env.OPENAI_API_KEY?.trim() || '',
-    // Small structured tasks (arrivals order matching) — gpt-5-mini is plenty and ~10x cheaper/faster.
-    responseModel: optionalString('OPENAI_RESPONSE_MODEL', 'gpt-5-mini'),
+    // Small structured tasks (arrivals order matching) — gpt-5.4-mini is plenty and ~10x cheaper/faster.
+    responseModel: optionalString('OPENAI_RESPONSE_MODEL', 'gpt-5.4-mini'),
     // Writes the search answers and thread summaries teammates actually read, so it gets the bigger model.
     answerModel: optionalString('OPENAI_ANSWER_MODEL', 'gpt-6.1-terra'),
     embeddingModel: optionalString('OPENAI_EMBEDDING_MODEL', 'text-embedding-3-small'),
@@ -184,7 +184,7 @@ export const config = {
     // BenBuys). Channel name or id; empty disables the listener.
     channel: optionalString('ARRIVALS_CHANNEL', ''),
     // Must accept images — Groq's gpt-oss-120b doesn't, so this is an OpenAI model.
-    visionModel: optionalString('ARRIVALS_VISION_MODEL', 'gpt-5-mini'),
+    visionModel: optionalString('ARRIVALS_VISION_MODEL', 'gpt-5.4-mini'),
   },
   gdrive: {
     // Google Shared Drive source for /dt (Phase 5). A service account key, as raw JSON or base64

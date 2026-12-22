@@ -18,7 +18,7 @@ services:
       - key: OPENAI_API_KEY
         sync: false
       - key: OPENAI_RESPONSE_MODEL
-        value: gpt-5-mini
+        value: gpt-5.4-mini
       - key: OPENAI_ANSWER_MODEL
         value: gpt-6.1-terra
       - key: OPENAI_EMBEDDING_MODEL
