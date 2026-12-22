@@ -1,6 +1,8 @@
 import { Client } from '@notionhq/client';
+import { linkVendorKey, vendorDisplay } from '../arrivals/match.js';
 import { config } from '../config.js';
 import { logger } from '../utils/logger.js';
+import { VendorNames, vendorName } from './vendors.js';
 
 /**
  * Read-only view of the Purchasing (PEFS) database for answering questions like "did we order
@@ -23,6 +25,7 @@ export interface PurchaseRecord {
   url: string;
   name: string;
   partNumber: string;
+  /** `Vendor Relation`'s name, else the product link's domain ("oshcut"). */
   vendor: string;
   link: string;
   season: string;
@@ -63,8 +66,9 @@ export function stageOf(row: { arrived: string; procurementSubmitted: boolean; e
   return 'not submitted';
 }
 
-export function parsePurchaseRecord(page: any): PurchaseRecord {
+export function parsePurchaseRecord(page: any, vendors?: ReadonlyMap<string, string>): PurchaseRecord {
   const p = page?.properties ?? {};
+  const link: string = p['Link to product webpage']?.url ?? '';
   const quantity = num(p['Quant.']);
   const unitCost = num(p['Unit cost']);
   const computed = quantity !== null && unitCost !== null ? quantity * unitCost : null;
@@ -74,8 +78,8 @@ export function parsePurchaseRecord(page: any): PurchaseRecord {
     url: page.url ?? '',
     name: plain(p['Name']),
     partNumber: plain(p['Cat. or model no.']),
-    vendor: plain(p['Vendor']),
-    link: p['Link to product webpage']?.url ?? '',
+    vendor: vendorName(page, vendors) || vendorDisplay(linkVendorKey(link)),
+    link,
     season: p['Season']?.select?.name ?? '',
     subsystems: names(p['Subsystem']?.multi_select),
     quantity,
@@ -103,11 +107,12 @@ export function parsePurchaseRecord(page: any): PurchaseRecord {
 
 /** Rows change all day (arrivals, new orders), so the whole table is re-read at most every few minutes. */
 const CACHE_MS = 3 * 60_000;
+const vendorNames = new VendorNames();
 let cache: { at: number; records: Promise<PurchaseRecord[]> } | null = null;
 
 async function fetchAll(): Promise<PurchaseRecord[]> {
   const client = new Client({ auth: config.notion.token, notionVersion: config.notion.apiVersion });
-  const records: PurchaseRecord[] = [];
+  const pages: any[] = [];
   let cursor: string | undefined;
   do {
     const response: any = await client.dataSources.query({
@@ -116,10 +121,12 @@ async function fetchAll(): Promise<PurchaseRecord[]> {
       start_cursor: cursor,
     });
     for (const page of response.results ?? []) {
-      if (page?.object === 'page' && !page.in_trash && !page.archived) records.push(parsePurchaseRecord(page));
+      if (page?.object === 'page' && !page.in_trash && !page.archived) pages.push(page);
     }
     cursor = response.has_more ? response.next_cursor ?? undefined : undefined;
   } while (cursor);
+  const vendors = await vendorNames.forPages(client, config.benbuys.purchasingDataSourceId, pages);
+  const records = pages.map((p) => parsePurchaseRecord(p, vendors));
   logger.info(`Purchasing: loaded ${records.length} rows from Notion.`);
   return records;
 }

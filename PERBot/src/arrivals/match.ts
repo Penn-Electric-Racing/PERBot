@@ -24,6 +24,7 @@ const VENDOR_ALIASES: [RegExp, string][] = [
   [/^amazon|^amzn/, 'amazon'],
   [/^jlc/, 'jlcpcb'],
   [/^xometry/, 'xometry'],
+  [/^mscdirect/, 'msc'],
   [/^send-?cut-?send/, 'sendcutsend'],
 ];
 
@@ -34,6 +35,7 @@ const VENDOR_NAMES: Record<string, string> = {
   amazon: 'Amazon',
   jlcpcb: 'JLCPCB',
   xometry: 'Xometry',
+  msc: 'MSC',
   sendcutsend: 'SendCutSend',
 };
 
@@ -59,6 +61,9 @@ export function vendorKey(raw: string | null | undefined): string {
 /** Short-link domains that don't spell the vendor. */
 const SHORT_LINKS: Record<string, string> = { 'a.co': 'amazon', 'mou.sr': 'mouser' };
 
+/** Where people keep a quote or a list, not who sells the part. */
+const NOT_VENDORS = new Set(['google', 'notion', 'slack']);
+
 /** "https://app.oshcut.com/…" → "oshcut": the domain's own name, never a subdomain (app., cart., us.). */
 export function linkVendorKey(link: string): string {
   let host: string;
@@ -72,7 +77,8 @@ export function linkVendorKey(link: string): string {
   const labels = host.split('.');
   // "example.co.uk": the suffix is two labels.
   const suffix = labels.length > 2 && labels.at(-1)!.length === 2 && /^(co|com|org|net)$/.test(labels.at(-2)!) ? 2 : 1;
-  return vendorKey(labels.at(-1 - suffix));
+  const key = vendorKey(labels.at(-1 - suffix));
+  return NOT_VENDORS.has(key) ? '' : key;
 }
 
 /** The row's vendor by name (Vendor Relation), else its product link's domain. */
