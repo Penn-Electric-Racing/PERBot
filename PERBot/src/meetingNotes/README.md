@@ -1,20 +1,24 @@
 # Meeting Notes Automation
 
-Auto-generates the weekly Mechanical Meeting Notes Notion page from Slack thread updates.
+Creates the weekly Mechanical Meeting Notes page in Notion for leads to fill in.
 
 ## How it works
 
-```
-Monday 9am ET    →  PERBot posts a kickoff message in each of the 6 mechanical subsystem channels
-Mon/Tue/Wed AM   →  Members reply in-thread with their weekly updates (freeform)
-Wednesday 12pm ET → PERBot scrapes each thread, asks Gemini to bucket the content into the
-                     standard sections (Logistical / Design / Manufacturing / Overdue / Look-Ahead
-                     + Deadlines/Complete/Incomplete), and creates a new "MM/DD Mechanical Meeting"
-                     page under REV12 Mechanical Meeting Notes.
-```
+Every Wednesday from 11am ET, PERBot creates a "MM/DD Mechanical Meeting" page under REV12
+Mechanical Meeting Notes, with empty sections for each subsystem. Leads write their updates
+straight into the page. GitHub cron often fires hours late, so any run later that Wednesday still
+creates it; once the page exists, later runs do nothing.
 
-The General Updates/Announcements section at the top is left empty for subteam leads to fill in
-manually before the Wednesday meeting.
+No page is created while `PERBOT_PAUSE_UNTIL` (a GitHub Actions repository variable, `YYYY-MM-DD`)
+is in the future. A manual run ignores the pause and the day check.
+
+### Monday update threads (retired)
+
+PERBot used to post a "Weekly Update Thread" in each subsystem channel on Monday and summarize the
+replies into the Wednesday page. Nobody replied any more, so the schedule was removed in December
+2026. To post them by hand: repo → Actions → "Meeting Notes — Monday Kickoff" → "Run workflow". It
+posts once per channel per 24 hours. If threads exist that week, the Wednesday page still picks up
+their replies.
 
 ## Channel → Subsystem mapping
 
@@ -77,8 +81,7 @@ Manual run from the GitHub Actions tab:
 4. Go to Actions → "Meeting Notes — Wednesday Generate" → "Run workflow"
 5. Check Notion for the new "MM/DD Mechanical Meeting" page
 
-Note: the script checks the current ET hour and exits if it isn't 9 (Monday) or 12 (Wednesday).
-**For manual testing, comment out the `assertExpectedETHour(...)` line temporarily.**
+Manual runs skip the day and time checks.
 
 ## Customizing
 
@@ -87,7 +90,7 @@ Note: the script checks the current ET hour and exits if it isn't 9 (Monday) or 
 | Channel list / subsystem names | `config.ts` → `SUBSYSTEMS` |
 | Parent Notion page (e.g. REV13) | `config.ts` → `NOTION_PARENT_PAGE_ID` |
 | Kickoff message wording | `config.ts` → `KICKOFF_MESSAGE` |
-| Run time | `.github/workflows/meeting-notes-{monday,wednesday}.yml` cron + the `assertExpectedETHour(...)` value |
+| Run time | `.github/workflows/meeting-notes-wednesday.yml` cron + `notesGate.ts` |
 | What sections appear in Notion | `notionWriter.ts` → `buildPageBlocks` |
 | How Gemini buckets content | `parseUpdates.ts` → the prompt |
 
@@ -99,8 +102,6 @@ Note: the script checks the current ET hour and exits if it isn't 9 (Monday) or 
   both the cron expressions and the timezone string in `generateNotes.ts` and `timeCheck.ts`.
 - **Run failures aren't reported to Slack.** Check the Actions tab if a Wednesday meeting starts
   without a notes page. The job log will show what broke.
-- **No de-duping.** If the Wednesday workflow runs twice, you'll get two Notion pages.
-  The `workflow_dispatch` trigger makes accidental reruns easy — be aware.
 
 ## Replicating for Electrical / other subteams
 

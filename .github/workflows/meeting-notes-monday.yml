@@ -1,21 +1,8 @@
 name: Meeting Notes — Monday Kickoff
 
-# GitHub Actions cron is unreliable (delays up to several hours during peak load).
-# We fire many times across 8am-12pm ET and use idempotency in the script to
-# ensure kickoffs are posted exactly once per channel per Monday.
+# Retired: nobody replied to the weekly update threads, so this no longer runs on a schedule.
+# "Run workflow" still posts them by hand (once per channel per 24 hours).
 on:
-  schedule:
-    - cron: '0 12 * * 1'    # 8am EDT / 7am EST UTC
-    - cron: '30 12 * * 1'
-    - cron: '0 13 * * 1'    # 9am EDT / 8am EST UTC
-    - cron: '30 13 * * 1'
-    - cron: '0 14 * * 1'    # 10am EDT / 9am EST UTC
-    - cron: '30 14 * * 1'
-    - cron: '0 15 * * 1'    # 11am EDT / 10am EST UTC
-    - cron: '30 15 * * 1'
-    - cron: '0 16 * * 1'    # 12pm EDT / 11am EST UTC
-    - cron: '30 16 * * 1'
-    - cron: '0 17 * * 1'    # 1pm EDT / 12pm EST UTC
   workflow_dispatch:
 
 jobs:
@@ -43,4 +30,5 @@ jobs:
         run: npx tsx src/meetingNotes/postKickoff.ts
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          PERBOT_PAUSE_UNTIL: ${{ vars.PERBOT_PAUSE_UNTIL }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}

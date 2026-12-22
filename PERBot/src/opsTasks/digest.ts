@@ -1,6 +1,6 @@
 import { config } from '../config.js';
 import { logger } from '../utils/logger.js';
-import { claimJobRun, isSlotOpenET } from '../utils/schedule.js';
+import { claimJobRun, isPaused, isSlotOpenET } from '../utils/schedule.js';
 import { todayIsoET } from '../sponsorship/dates.js';
 import { fetchSlackDirectory, notionUserToSlackId } from '../sponsorship/identity.js';
 import { makeSlackClient } from '../sponsorship/jobs/shared.js';
@@ -75,6 +75,10 @@ export function buildDigest(tasks: OpsTask[]): string {
 }
 
 export async function runOpsDigest(force = process.env.FORCE_OPS_DIGEST?.toLowerCase() === 'true'): Promise<void> {
+  if (!force && isPaused()) {
+    logger.info('Ops digest: paused (PERBOT_PAUSE_UNTIL) — skipping.');
+    return;
+  }
   if (!force && !isSlotOpenET('Sunday', 10)) {
     logger.info('Ops digest: not Sunday ≥10:00 ET and not forced — skipping.');
     return;

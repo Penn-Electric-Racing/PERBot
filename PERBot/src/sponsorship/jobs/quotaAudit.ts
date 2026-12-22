@@ -1,12 +1,11 @@
-import type { WebClient } from '@slack/web-api';
 import { config } from '../../config.js';
 import { logger } from '../../utils/logger.js';
-import { isSlotOpenET } from '../../utils/schedule.js';
+import { dmMaintainer } from '../../utils/maintainer.js';
+import { claimJobRun, isPaused, isQuietHoursET, isSlotOpenET } from '../../utils/schedule.js';
 import { etWallTimeToUtc, isoAddDays, todayIsoET } from '../dates.js';
-import { fetchSlackDirectory, Indexed, notionUserToSlackId } from '../identity.js';
 import { SponsorNotion } from '../notion.js';
-import { NotionUser, PipelineRow, QuotaAuditResult, QuotaRosterMember } from '../types.js';
-import { alreadyPosted, makeSlackClient, metadataFor, resolveChannelId, WinMeta } from './shared.js';
+import { PipelineRow, QuotaAuditResult, QuotaRosterMember } from '../types.js';
+import { makeSlackClient } from './shared.js';
 
 /**
  * Saturday 10 AM ET weekly quota audit: every active member of the 👥 Ops Quota Roster
@@ -27,12 +26,13 @@ import { alreadyPosted, makeSlackClient, metadataFor, resolveChannelId, WinMeta 
  * afterwards: `/sponsor stage` always writes, even when the stage already matches.
  *
  * Output: (1) one row per member per week upserted into 📋 Weekly Quota Audit — the
- * durable record of who met quota and who didn't; (2) ONE channel post (#perbot_spam)
- * listing who met and @-mentioning only those who didn't. Idempotent: the gate is
- * "Saturday, 10am ET or later" (GitHub cron fires hours late — utils/schedule.ts), and
- * the per-week Slack metadata marker blocks a duplicate post from any extra fire.
+ * durable record of who met quota and who didn't; (2) ONE DM to the maintainer with plain
+ * names, no @-mentions. It used to ping everyone below quota in #perbot_spam; after five
+ * weeks at 0/10 nobody was reading it. Idempotent: the gate is "Saturday, 10am ET or later"
+ * (GitHub cron fires hours late — utils/schedule.ts), and a per-week ⚙️ Job Log claim
+ * blocks a second DM from any extra fire.
  *
- * Env: FORCE_QUOTA_AUDIT=true runs off-schedule; QUOTA_DRY_RUN=true prints the post and
+ * Env: FORCE_QUOTA_AUDIT=true runs off-schedule; QUOTA_DRY_RUN=true prints the DM and
  * skips every write (Notion + Slack); QUOTA_WEEK_END=YYYY-MM-DD audits the week ending
  * that (Saturday) date instead of today — to backfill or re-check a past week.
  */
@@ -191,8 +191,7 @@ export function followUpGapDeals(deals: PipelineRow[], window: AuditWindow): Pip
 
 /**
  * One line for the quota post: how many deals are waiting on a follow-up, split by DRI.
- * Plain names, no @-mentions. The post already pings the people below quota, and this
- * line shouldn't add more pings. Null when there's no gap, so the post stays short.
+ * Plain names, no @-mentions. Null when there's no gap, so the post stays short.
  */
 export function buildFollowUpGapLine(
   gap: PipelineRow[],
@@ -221,12 +220,11 @@ export function fmtDate(iso: string): string {
   return new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
-/** Build the channel post. `mentionFor` returns `<@U…>` for a member, or null to fall back to their name. */
+/** Build the maintainer's DM. Plain names only. */
 export function buildQuotaPost(
   results: QuotaAuditResult[],
   window: AuditWindow,
   quota: number,
-  mentionFor: (m: QuotaRosterMember) => string | null,
   followUpGapLine: string | null = null
 ): string {
   // Most assignments first within each group, then by name — stable regardless of roster order.
@@ -245,7 +243,7 @@ export function buildQuotaPost(
     lines.push(`:white_check_mark: *Met (${met.length}/${total}):* ${met.map((r) => `${r.member.name} (${r.deals.length})`).join(' · ')}`);
   }
   if (missed.length > 0) {
-    const names = missed.map((r) => `${mentionFor(r.member) ?? r.member.name} ${r.deals.length}/${quota}`);
+    const names = missed.map((r) => `${r.member.name} ${r.deals.length}/${quota}`);
     lines.push(`:x: *Below quota (${missed.length}/${total}):* ${names.join(' · ')}`);
   } else if (total > 0) {
     lines.push(':tada: Everyone hit quota this week.');
@@ -268,7 +266,7 @@ export function formatQuotaStanding(
   quota: number,
   callerNotionId: string | null
 ): string {
-  const header = `*Sponsor quota — week of ${fmtDate(window.weekStartIso)} → ${fmtDate(window.weekEndIso)}* (audited Sat 10am ET, posted to #${config.sponsorship.quotaChannel})`;
+  const header = `*Sponsor quota — week of ${fmtDate(window.weekStartIso)} → ${fmtDate(window.weekEndIso)}* (audited Sat 10am ET)`;
   const lines = [header];
 
   const mine = callerNotionId ? results.find((r) => r.member.notionUserId === callerNotionId) : undefined;
@@ -300,30 +298,15 @@ export function formatQuotaStanding(
   return lines.join('\n');
 }
 
-function quotaMeta(weekEndIso: string): WinMeta {
-  return { eventType: 'sponsor_quota_audit', key: 'week_end', value: weekEndIso };
-}
-
-/** Roster member → Slack mention, via the Notion directory (email first, then name). */
-async function slackMentionResolver(
-  client: WebClient,
-  notionUsers: NotionUser[],
-  slackDir: Indexed[]
-): Promise<(m: QuotaRosterMember) => Promise<string | null>> {
-  const byId = new Map(notionUsers.map((u) => [u.id, u]));
-  return async (m) => {
-    const user = byId.get(m.notionUserId);
-    if (!user) return null;
-    const slackId = await notionUserToSlackId(client, user, slackDir);
-    return slackId ? `<@${slackId}>` : null;
-  };
-}
-
 export async function runQuotaAudit(
   force = process.env.FORCE_QUOTA_AUDIT?.toLowerCase() === 'true'
 ): Promise<void> {
+  if (!force && isPaused()) {
+    logger.info('Quota audit: paused (PERBOT_PAUSE_UNTIL) — skipping.');
+    return;
+  }
   // Late-tolerant gate (GitHub cron fires hours late here — see utils/schedule.ts); the
-  // per-week Slack marker below keeps a second Saturday fire from reposting.
+  // per-week claim below keeps a second Saturday fire from sending again.
   if (!force && !isSlotOpenET('Saturday', AUDIT_HOUR_ET)) {
     logger.info(`Quota audit: not Saturday ≥${AUDIT_HOUR_ET}:00 ET and not forced — skipping.`);
     return;
@@ -337,7 +320,6 @@ export async function runQuotaAudit(
   const window = auditWindow(weekEndOverride || undefined);
   logger.info(`Quota audit: window ${window.start.toISOString()} → ${window.end.toISOString()} (week ending ${window.weekEndIso}), quota ${quota}.`);
 
-  const client = makeSlackClient();
   const notion = new SponsorNotion();
 
   // Stamp any Notion-side stage moves since the last hourly sync first (skipped in dry
@@ -359,24 +341,14 @@ export async function runQuotaAudit(
     logger.info(`Quota audit: ${r.member.name} — ${r.deals.length}/${quota} ${r.met ? 'MET' : 'missed'}${r.deals.length ? ` (${r.deals.map((d) => d.company).join(', ')})` : ''}`);
   }
 
-  // Slack side: resolve mentions for the misses only (the met list uses plain names).
-  const slackDir = await fetchSlackDirectory(client);
-  const resolve = await slackMentionResolver(client, notionUsers, slackDir);
-  const mentions = new Map<string, string | null>();
-  for (const r of results) {
-    if (r.met) continue;
-    const mention = await resolve(r.member);
-    if (!mention) logger.warn(`Quota audit: no Slack match for ${r.member.name} — will use their name.`);
-    mentions.set(r.member.notionUserId, mention);
-  }
   const gap = followUpGapDeals(contactedDeals, window);
   logger.info(`Quota audit: follow-up gap ${gap.length} deal(s)${gap.length ? ` (${gap.map((d) => d.company).join(', ')})` : ''}.`);
   const userNames = new Map(notionUsers.map((u) => [u.id, u.name]));
   const gapLine = buildFollowUpGapLine(gap, window, (id) => userNames.get(id) ?? 'unknown');
-  const text = buildQuotaPost(results, window, quota, (m) => mentions.get(m.notionUserId) ?? null, gapLine);
+  const text = buildQuotaPost(results, window, quota, gapLine);
 
   if (dryRun) {
-    logger.info(`Quota audit (dry run) — would write ${results.length} audit rows and post to #${config.sponsorship.quotaChannel}:\n${text}`);
+    logger.info(`Quota audit (dry run) — would write ${results.length} audit rows and DM the maintainer:\n${text}`);
     return;
   }
 
@@ -386,19 +358,18 @@ export async function runQuotaAudit(
     logger.info(`Quota audit: recorded ${r.member.name} (week ending ${r.weekEndIso}) → ${ref.url}`);
   }
 
-  const channelId = await resolveChannelId(client, config.sponsorship.quotaChannel);
-  if (!channelId) {
-    logger.error(`Quota audit: channel "${config.sponsorship.quotaChannel}" not found — audit recorded in Notion but not posted.`);
-    process.exitCode = 1;
+  // Checked before the claim so a skipped DM doesn't use up the week.
+  if (!config.notify.maintainerSlackId) {
+    logger.warn('Quota audit: MAINTAINER_SLACK_ID is not set — audit recorded in Notion, no DM sent.');
     return;
   }
-  const meta = quotaMeta(window.weekEndIso);
-  if (await alreadyPosted(client, channelId, meta, `sponsor-quota-audit:${window.weekEndIso}`)) {
-    logger.info(`Quota audit: week ending ${window.weekEndIso} already posted in #${config.sponsorship.quotaChannel} — audit rows refreshed, no repost.`);
+  if (isQuietHoursET()) {
+    logger.info('Quota audit: quiet hours (21:00–09:00 ET) — audit recorded in Notion, no DM sent.');
     return;
   }
-  await client.chat.postMessage({ channel: channelId, text, metadata: metadataFor(meta), unfurl_links: false });
-  logger.info(`Quota audit: posted to #${config.sponsorship.quotaChannel} (${results.filter((r) => !r.met).length} below quota).`);
+  if (!(await claimJobRun('sponsor-quota-audit', window.weekEndIso))) return;
+  await dmMaintainer(makeSlackClient(), text);
+  logger.info(`Quota audit: sent to the maintainer (${results.filter((r) => !r.met).length} below quota).`);
 }
 
 // Entrypoint when run directly (GitHub Actions).

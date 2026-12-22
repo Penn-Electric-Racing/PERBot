@@ -99,6 +99,12 @@ export const config = {
     // Contact/email enrichment + verification. Free tier = 50 credits/mo.
     apiKey: process.env.HUNTER_API_KEY?.trim() || '',
   },
+  notify: {
+    // Reminder jobs stay off while today (ET) is before this YYYY-MM-DD date. Empty = not paused.
+    pauseUntil: optionalString('PERBOT_PAUSE_UNTIL', ''),
+    // Who gets PERBot's own problems and the quota audit. Empty = those DMs are skipped with a warning.
+    maintainerSlackId: optionalString('MAINTAINER_SLACK_ID', ''),
+  },
   sponsorship: {
     // Notion data-source IDs for the Sponsorship CRM (see CLAUDE.md "Notion IDs").
     bankDataSourceId: optionalString('SPONSOR_BANK_DS_ID', 'fd42b16b-2833-42c3-b72d-f6322145ed4e'),
@@ -110,11 +116,10 @@ export const config = {
     // Operations) — fetched live by /sponsor email so ops can edit it without a deploy.
     emailTemplatePageId: optionalString('SPONSOR_EMAIL_TEMPLATE_PAGE_ID', '393560bc-c039-8097-be19-fdc8876bef9b'),
     // Weekly quota audit (Saturday 10am ET): who's on the hook (👥 Ops Quota Roster), the
-    // per-week record (📋 Weekly Quota Audit), where the call-out lands, and the bar.
+    // per-week record (📋 Weekly Quota Audit), and the bar. The summary is DMed to the maintainer.
     quotaRosterDataSourceId: optionalString('SPONSOR_QUOTA_ROSTER_DS_ID', '62729c68-535c-4dd0-a633-2feaf6e2b853'),
     quotaAuditDataSourceId: optionalString('SPONSOR_QUOTA_AUDIT_DS_ID', '784770f3-8276-4347-89e0-d677c53576a2'),
     quotaAuditUrl: optionalString('SPONSOR_QUOTA_AUDIT_URL', 'https://www.notion.so/acc29c47cfd44d02b5e5835d5ed6a090'),
-    quotaChannel: optionalString('SPONSOR_QUOTA_CHANNEL', 'perbot_spam'),
     weeklyQuota: optionalNumber('SPONSOR_WEEKLY_QUOTA', 3),
   },
   opsTasks: {

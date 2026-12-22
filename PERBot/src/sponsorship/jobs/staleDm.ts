@@ -1,5 +1,5 @@
 import { logger } from '../../utils/logger.js';
-import { claimJobRun, isSlotOpenET } from '../../utils/schedule.js';
+import { claimJobRun, isPaused, isSlotOpenET } from '../../utils/schedule.js';
 import { daysUntil, isoAddDays, todayIsoET } from '../dates.js';
 import { fetchSlackDirectory, notionUserToSlackId } from '../identity.js';
 import { COLD_ASKED_PROP, SponsorNotion } from '../notion.js';
@@ -155,6 +155,10 @@ interface Bucket {
 }
 
 export async function runStaleDm(force = process.env.FORCE_STALE_DM?.toLowerCase() === 'true'): Promise<void> {
+  if (!force && isPaused()) {
+    logger.info('Stale DM: paused (PERBOT_PAUSE_UNTIL) — skipping.');
+    return;
+  }
   if (!force && !isSlotOpenET('Wednesday', 9)) {
     logger.info('Stale DM: not Wednesday ≥9:00 ET and not forced — skipping.');
     return;

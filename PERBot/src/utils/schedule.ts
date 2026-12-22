@@ -41,6 +41,26 @@ export function isSlotOpenET(weekday: WeekdayET, hour: number, now: Date = new D
 }
 
 /**
+ * True while today (ET) is before `until` (`PERBOT_PAUSE_UNTIL`, YYYY-MM-DD). Only the scheduled
+ * reminder jobs and the weekly notes page check this; a forced run skips the check.
+ */
+export function isPaused(now: Date = new Date(), until: string = config.notify.pauseUntil): boolean {
+  if (!until) return false;
+  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(until) ? new Date(`${until}T00:00:00Z`) : null;
+  if (!parsed || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== until) {
+    logger.warn(`PERBOT_PAUSE_UNTIL must be a YYYY-MM-DD date, got "${until}"; not pausing.`);
+    return false;
+  }
+  return nowET(now).dateIso < until;
+}
+
+/** Quiet hours, 21:00 to 09:00 ET: no DM anyone didn't ask for. */
+export function isQuietHoursET(now: Date = new Date()): boolean {
+  const { hour } = nowET(now);
+  return hour >= 21 || hour < 9;
+}
+
+/**
  * Claim this job's run for today (ET). Returns true if this process is the first to do so
  * (go ahead and send); false if a record already exists (another cron fire already did the
  * work — skip).
