@@ -147,6 +147,7 @@ test('linkVendorKey: the domain names the vendor, not its subdomain', () => {
     'https://www.example.co.uk/a': 'example',
     'https://a.co/d/1': 'amazon',
     'https://mou.sr/3x': 'mouser',
+    'https://mail.google.com/mail/u/0': '',
     'not a link': '',
   };
   for (const [link, key] of Object.entries(keys)) assert.equal(linkVendorKey(link), key, link);

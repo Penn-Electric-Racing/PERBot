@@ -74,6 +74,21 @@ test('parsePurchaseRecord reads the Notion properties', () => {
   assert.equal(r.vendor, 'DigiKey');
 });
 
+test('vendor: the relation names it, else the product link does', () => {
+  const page = (relation: string[], url: string) => ({
+    id: 'p', properties: { 'Vendor Relation': { type: 'relation', relation: relation.map((id) => ({ id })) }, 'Link to product webpage': { url } },
+  });
+  const vendors = new Map([['v1', 'Oshcut']]);
+  assert.equal(parsePurchaseRecord(page(['v1'], 'https://mail.google.com/x'), vendors).vendor, 'Oshcut');
+  assert.equal(parsePurchaseRecord(page([], 'https://app.oshcut.com/account'), vendors).vendor, 'oshcut');
+  assert.equal(parsePurchaseRecord(page([], 'https://mou.sr/3x'), vendors).vendor, 'Mouser');
+  assert.equal(parsePurchaseRecord(page([], 'https://www.mscdirect.com/product/1'), vendors).vendor, 'MSC');
+  assert.equal(parsePurchaseRecord(page([], ''), vendors).vendor, '');
+  const records = [page(['v1'], ''), page([], 'https://app.oshcut.com/account')].map((p) => parsePurchaseRecord(p, vendors));
+  const byVendor = runPurchaseQuery(records, { groupBy: 'vendor', allSeasons: true }, { currentSeason: 'REV12' });
+  assert.deepEqual(byVendor.groups.map((g) => [g.key, g.count]), [['Oshcut', 2]]);
+});
+
 test('termMatches handles part numbers with punctuation and word order', () => {
   assert.ok(termMatches(ROWS[4]!, 'ltc6811'));
   assert.ok(termMatches(ROWS[0]!, 'contactor air'));

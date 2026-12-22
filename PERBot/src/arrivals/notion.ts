@@ -1,6 +1,7 @@
 import { Client } from '@notionhq/client';
 import { parsePurchasingRow } from '../benbuys/notion.js';
 import { config } from '../config.js';
+import { VendorNames, vendorName } from '../purchasing/vendors.js';
 import { logger } from '../utils/logger.js';
 import type { ArrivalRow } from './types.js';
 
@@ -24,18 +25,12 @@ function text(prop: any): string {
   return (prop?.rich_text ?? prop?.title ?? []).map((t: any) => t?.plain_text ?? '').join('').trim();
 }
 
-const VENDOR_RELATION = 'Vendor Relation';
-
-function vendorIds(page: any): string[] {
-  return (page?.properties?.[VENDOR_RELATION]?.relation ?? []).map((r: any) => r?.id).filter(Boolean);
-}
-
 /** `vendors`: Vendor Database page id → name. The relation replaced the old `Vendor` text column. */
 export function parseArrivalRow(page: any, vendors: ReadonlyMap<string, string> = new Map()): ArrivalRow {
   const p = page?.properties ?? {};
   return {
     ...parsePurchasingRow(page),
-    vendor: vendorIds(page).map((id) => vendors.get(id)).find(Boolean) ?? text(p['Vendor']),
+    vendor: vendorName(page, vendors),
     runId: text(p['Run ID']),
     arrived: p['Arrived?']?.status?.name ?? '',
     exported: Boolean(p['Exported?']?.checkbox),
@@ -58,37 +53,16 @@ export class ArrivalsNotion {
   private dataSourceId: string;
   /** Column name → Notion property type. */
   private columns: Promise<Map<string, string>> | null = null;
-  /** Vendor Database page id → name; re-read when a row points at a vendor we haven't seen. */
-  private vendors = new Map<string, string>();
+  private vendors = new VendorNames();
 
   constructor(token: string = config.notion.token, dataSourceId: string = config.benbuys.purchasingDataSourceId) {
     this.client = new Client({ auth: token, notionVersion: config.notion.apiVersion });
     this.dataSourceId = dataSourceId;
   }
 
-  private async loadVendors(): Promise<void> {
-    const ds: any = await this.client.dataSources.retrieve({ data_source_id: this.dataSourceId });
-    const id = ds?.properties?.[VENDOR_RELATION]?.relation?.data_source_id;
-    if (!id) return;
-    const found = new Map<string, string>();
-    let cursor: string | undefined;
-    do {
-      const response: any = await this.client.dataSources.query({ data_source_id: id, page_size: 100, start_cursor: cursor });
-      for (const page of response.results ?? []) {
-        const title = Object.values<any>(page?.properties ?? {}).find((p) => p?.type === 'title');
-        if (text(title)) found.set(page.id, text(title));
-      }
-      cursor = response.has_more ? response.next_cursor ?? undefined : undefined;
-    } while (cursor);
-    this.vendors = found;
-  }
-
   private async parse(pages: any[]): Promise<ArrivalRow[]> {
-    if (pages.some((p) => vendorIds(p).some((id) => !this.vendors.has(id)))) {
-      // Without names, the product link's domain still says who most vendors are.
-      await this.loadVendors().catch((err) => logger.warn('Arrivals: could not read the Vendor Database; using product links.', err));
-    }
-    return pages.map((p) => parseArrivalRow(p, this.vendors));
+    const vendors = await this.vendors.forPages(this.client, this.dataSourceId, pages);
+    return pages.map((p) => parseArrivalRow(p, vendors));
   }
 
   private async queryAll(filter: any): Promise<ArrivalRow[]> {
