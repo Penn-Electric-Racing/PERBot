@@ -104,6 +104,17 @@ export const config = {
     pauseUntil: optionalString('PERBOT_PAUSE_UNTIL', ''),
     // Who gets PERBot's own problems and the quota audit. Empty = those DMs are skipped with a warning.
     maintainerSlackId: optionalString('MAINTAINER_SLACK_ID', ''),
+    // Created by `npm run notify:setup`. Either one empty: messages still send, but nothing is
+    // logged, so there's no weekly budget, duplicate check or scorecard.
+    messageTypesDataSourceId: optionalString('NOTION_MESSAGE_TYPES_DS_ID', ''),
+    messageLogDataSourceId: optionalString('NOTION_MESSAGE_LOG_DS_ID', ''),
+    // Print every proactive message instead of sending it; no claims, stamps or log rows either.
+    dryRun: optionalString('NOTIFY_DRY_RUN', '').toLowerCase() === 'true',
+    // Reminder DMs one person can get in seven days.
+    weeklyReminderBudget: optionalNumber('NOTIFY_WEEKLY_REMINDER_BUDGET', 2),
+    // A reminder type is muted after two weeks running with this many sent and under this share acted on.
+    autoMuteMinSent: optionalNumber('NOTIFY_AUTO_MUTE_MIN_SENT', 5),
+    autoMuteActedShare: optionalNumber('NOTIFY_AUTO_MUTE_ACTED_SHARE', 0.3),
   },
   sponsorship: {
     // Notion data-source IDs for the Sponsorship CRM (see CLAUDE.md "Notion IDs").

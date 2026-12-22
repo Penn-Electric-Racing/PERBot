@@ -1,4 +1,6 @@
 import { config } from '../config.js';
+import { fmtHeld, heldReminders, markBundled } from '../notify/bundle.js';
+import * as notify from '../notify/index.js';
 import { logger } from '../utils/logger.js';
 import { claimJobRun, isPaused, isSlotOpenET } from '../utils/schedule.js';
 import { todayIsoET } from '../sponsorship/dates.js';
@@ -74,6 +76,20 @@ export function buildDigest(tasks: OpsTask[]): string {
   return [header, ...sorted.map(taskLine), footer].join('\n');
 }
 
+/** The DM: open tasks with their buttons, then anything held this week. Either part can be missing. */
+export function digestMessage(tasks: OpsTask[], slackUserId: string, held: string | null): { text: string; blocks: any[] } {
+  // Blocks carry the Done / In progress / Push buttons (handled by opsTasks/actions.ts);
+  // `text` is the notification/fallback copy.
+  const text = [tasks.length ? buildDigest(tasks) : null, held].filter(Boolean).join('\n\n');
+  const blocks = tasks.length ? buildDigestBlocks(tasks, slackUserId) : [];
+  if (held) {
+    // Slack rejects a message over 50 blocks, so a very long list carries this in its header instead.
+    if (blocks.length < 50) blocks.push({ type: 'section', text: { type: 'mrkdwn', text: held } });
+    else blocks[0] = { type: 'section', text: { type: 'mrkdwn', text: `${held}\n\n${blocks[0].text.text}` } };
+  }
+  return { text, blocks };
+}
+
 export async function runOpsDigest(force = process.env.FORCE_OPS_DIGEST?.toLowerCase() === 'true'): Promise<void> {
   if (!force && isPaused()) {
     logger.info('Ops digest: paused (PERBOT_PAUSE_UNTIL) — skipping.');
@@ -83,7 +99,8 @@ export async function runOpsDigest(force = process.env.FORCE_OPS_DIGEST?.toLower
     logger.info('Ops digest: not Sunday ≥10:00 ET and not forced — skipping.');
     return;
   }
-  const dryRun = process.env.OPS_DIGEST_DRY_RUN?.toLowerCase() === 'true';
+  const dryRun = config.notify.dryRun || process.env.OPS_DIGEST_DRY_RUN?.toLowerCase() === 'true';
+  if (!dryRun && !(await notify.canSend('ops.tasks_digest', { force }))) return;
   // Late-tolerant gate + two DST crons ⇒ dedupe via the Job Log (DM jobs can't read DM history).
   if (!force && !dryRun && !(await claimJobRun('ops-tasks-digest'))) return;
 
@@ -106,30 +123,35 @@ export async function runOpsDigest(force = process.env.FORCE_OPS_DIGEST?.toLower
       byOwner.set(owner.id, entry);
     }
   }
-  if (byOwner.size === 0) {
-    logger.info('Ops digest: nobody has open tasks — nothing to send.');
+  // Reminders held during the week ride along here (see notify/gate.ts).
+  const held = await heldReminders();
+  if (byOwner.size === 0 && held.size === 0) {
+    logger.info('Ops digest: nobody has open tasks or held reminders — nothing to send.');
     return;
   }
 
   const client = makeSlackClient();
   const slackDir = await fetchSlackDirectory(client);
 
+  const lists = new Map<string, OpsTask[]>();
   for (const { owner, tasks } of byOwner.values()) {
     const slackUserId = await notionUserToSlackId(client, owner, slackDir);
-    const label = owner.name || owner.email || owner.id;
-    if (!slackUserId) {
-      logger.warn(`Ops digest: no Slack match for ${label} — skipping ${tasks.length} task(s).`);
-      continue;
-    }
-    const text = buildDigest(tasks);
+    if (slackUserId) lists.set(slackUserId, tasks);
+    else logger.warn(`Ops digest: no Slack match for ${owner.name || owner.email || owner.id} — skipping ${tasks.length} task(s).`);
+  }
+  for (const slackUserId of held.keys()) if (!lists.has(slackUserId)) lists.set(slackUserId, []);
+
+  for (const [slackUserId, tasks] of lists) {
+    const rows = held.get(slackUserId) ?? [];
+    const { text, blocks } = digestMessage(tasks, slackUserId, rows.length ? fmtHeld(rows) : null);
     if (dryRun) {
-      logger.info(`Ops digest (dry run) → ${label} (${slackUserId}):\n${text}`);
+      logger.info(`Ops digest (dry run) → ${slackUserId}:\n${text}`);
       continue;
     }
-    // Blocks carry the Done / In progress / Push buttons (handled by opsTasks/actions.ts);
-    // `text` is the notification/fallback copy.
-    await client.chat.postMessage({ channel: slackUserId, text, blocks: buildDigestBlocks(tasks, slackUserId), unfurl_links: false });
-    logger.info(`Ops digest: sent ${tasks.length} task(s) to ${label}.`);
+    const { outcome, shadow } = await notify.send(client, { type: 'ops.tasks_digest', subject: 'weekly', recipient: slackUserId, text, blocks, force });
+    if (outcome === 'failed') process.exitCode = 1;
+    if (outcome === 'sent' && !shadow) await markBundled(rows);
+    logger.info(`Ops digest: ${outcome} for ${slackUserId} (${tasks.length} task(s), ${rows.length} held reminder(s)).`);
   }
 }
 

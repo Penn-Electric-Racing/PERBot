@@ -1,0 +1,53 @@
+name: PERBot — Monday Scorecard
+
+# Monday 9am ET: DM the maintainer how last week's PERBot messages did (sent, held, acted on),
+# and mute reminder types that were ignored two weeks running. GitHub cron fires hours late on
+# this repo, so the script's gate is "Monday, 9am ET or later" and there are three triggers
+# (EDT/EST + a catch-up); a Notion ⚙️ Job Log claim makes any extra fire a no-op.
+on:
+  schedule:
+    - cron: '0 13 * * 1' # 9am EDT
+    - cron: '0 14 * * 1' # 9am EST
+    - cron: '0 17 * * 1' # catch-up (GitHub cron here fires hours late; gate is ≥9am ET, Job Log dedupes)
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Run even if today is not Monday'
+        type: boolean
+        default: false
+      dry_run:
+        description: 'Print the scorecard; send nothing and mute nothing'
+        type: boolean
+        default: false
+
+jobs:
+  scorecard:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: notify-scorecard
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: PERBot/package-lock.json
+
+      - name: Install dependencies
+        working-directory: PERBot
+        run: npm ci
+
+      - name: DM the maintainer the weekly scorecard
+        working-directory: PERBot
+        run: npm run job:scorecard
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          PERBOT_PAUSE_UNTIL: ${{ vars.PERBOT_PAUSE_UNTIL }}
+          MAINTAINER_SLACK_ID: ${{ vars.MAINTAINER_SLACK_ID || secrets.MAINTAINER_SLACK_ID }}
+          NOTION_MESSAGE_TYPES_DS_ID: ${{ vars.NOTION_MESSAGE_TYPES_DS_ID }}
+          NOTION_MESSAGE_LOG_DS_ID: ${{ vars.NOTION_MESSAGE_LOG_DS_ID }}
+          NOTION_API_KEY: ${{ secrets.NOTION_API_KEY }}
+          FORCE_SCORECARD: ${{ inputs.force }}
+          SCORECARD_DRY_RUN: ${{ inputs.dry_run }}

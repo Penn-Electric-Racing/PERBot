@@ -1,5 +1,6 @@
 import type { App, RespondFn } from '@slack/bolt';
 import type { WebClient } from '@slack/web-api';
+import * as notify from '../notify/index.js';
 import { logger } from '../utils/logger.js';
 import { isoAddDays, todayIsoET } from '../sponsorship/dates.js';
 import { extractPlainHandles, MENTION_RE, resolveAssignees, unwrapSlackLinks } from '../sponsorship/slack.js';
@@ -129,12 +130,11 @@ async function createAndAnnounce(
   const publicText = `:pushpin: <@${opts.assignerSlackId}> assigned ${who}: *${task.title}*${task.due ? ` · due ${shortDate(task.due)}` : ''} · <${task.url}|Open in Notion>`;
   for (const assignee of opts.assigneeSlackIds) {
     try {
-      await client.chat.postMessage({
-        channel: assignee,
-        text: `<@${opts.assignerSlackId}> assigned you: ${taskLine(task)}`,
-        blocks: assignmentDmBlocks(task, opts.assignerSlackId, assignee),
-        unfurl_links: false,
-      });
+      const text = `<@${opts.assignerSlackId}> assigned you: ${taskLine(task)}`;
+      const blocks = assignmentDmBlocks(task, opts.assignerSlackId, assignee);
+      // Assigning yourself is a reply to your own command, so it skips the gate.
+      if (assignee === opts.assignerSlackId) await client.chat.postMessage({ channel: assignee, text, blocks, unfurl_links: false });
+      else await notify.sendWhenAwake(client, { type: 'ops.assigned', subject: task.id, recipient: assignee, text, blocks });
     } catch (err) {
       logger.error(`/assign: DM to ${assignee} failed`, err);
     }

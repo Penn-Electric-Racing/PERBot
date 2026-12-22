@@ -1,8 +1,8 @@
 name: Meeting Notes — Wednesday Generate
 
 # Creates the week's Mechanical Meeting page for leads to fill in. GitHub cron fires hours
-# late on this repo, so the script's gate is "Wednesday, 11am ET or later" with late
-# catch-ups; the first run creates the page and the rest see it and stop.
+# late on this repo, sometimes the next day, so the script's gate is "Wednesday, 11am ET or
+# later, or Thursday before noon" with late catch-ups; the first run creates the page and the rest see it and stop.
 on:
   schedule:
     - cron: '0 15 * * 3'    # 11am EDT / 10am EST UTC
