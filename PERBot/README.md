@@ -214,6 +214,11 @@ summing, and the answer model writes the reply from those rows only.
 
 ## Important setup notes
 
+### Index encryption
+This repo is public, and the nightly index holds the text of the team's Notion and Drive. The build
+encrypts it before attaching it to the release. `INDEX_ENCRYPTION_KEY` (`openssl rand -hex 32`) must be
+the same in the repo's Actions secrets and the bot's `.env`. Never upload an unencrypted index.
+
 ### Slack
 Make sure your Slack app has:
 - Socket Mode enabled

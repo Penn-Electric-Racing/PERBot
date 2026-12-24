@@ -1,18 +1,19 @@
-import { createGunzip } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../config.js';
+import { decryptFile } from '../utils/fileCrypto.js';
 import { logger } from '../utils/logger.js';
 
 const GITHUB_API = 'https://api.github.com';
 
+/** Encrypted (see fileCrypto.ts): the repo is public and these hold the team's documents. */
 export const RELEASE_ASSETS = {
-  index: 'index.json.gz',
-  embeddings: 'embeddings.i8.gz',
-  buildCache: 'build-cache.json.gz',
+  index: 'index.json.gz.enc',
+  embeddings: 'embeddings.i8.gz.enc',
+  buildCache: 'build-cache.json.gz.enc',
 } as const;
 
 interface ReleaseAsset {
@@ -61,6 +62,10 @@ export async function fetchIndexStamp(): Promise<string | null> {
 }
 
 async function downloadAsset(release: Release, name: string, destPath: string): Promise<boolean> {
+  if (!config.github.indexEncryptionKey) {
+    logger.error('INDEX_ENCRYPTION_KEY is not set, so the released index cannot be read.');
+    return false;
+  }
   const asset = release.assets.find((a) => a.name === name);
   if (!asset) {
     logger.warn(`Asset ${name} missing from release.`);
@@ -76,15 +81,19 @@ async function downloadAsset(release: Release, name: string, destPath: string): 
     return false;
   }
   await fs.mkdir(path.dirname(destPath), { recursive: true });
+  const encryptedPath = `${destPath}.download.enc`;
   const tempPath = `${destPath}.download.tmp`;
   try {
     const nodeStream = Readable.fromWeb(res.body as import('stream/web').ReadableStream);
-    await pipeline(nodeStream, createGunzip(), createWriteStream(tempPath));
+    await pipeline(nodeStream, createWriteStream(encryptedPath));
+    await decryptFile(encryptedPath, tempPath, config.github.indexEncryptionKey);
     await fs.rename(tempPath, destPath);
     return true;
   } catch (err) {
     await fs.unlink(tempPath).catch(() => undefined);
     throw err;
+  } finally {
+    await fs.unlink(encryptedPath).catch(() => undefined);
   }
 }
 
