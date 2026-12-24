@@ -5,7 +5,7 @@ process.env.SLACK_BOT_TOKEN ??= 'xoxb-test';
 process.env.NOTION_API_KEY ??= 'test';
 const { clipMiddle, parseMention, taggedUsers } = await import('../mention.js');
 const { heuristicIntent } = await import('../llm.js');
-const { buildResultBlocks } = await import('../slack-format.js');
+const { buildAnswerBlocks } = await import('../slack-format.js');
 
 const BOT = 'U0BOT';
 
@@ -43,11 +43,17 @@ test('clipping keeps the end of a long message', () => {
   assert.ok(clipped.length < 4010);
 });
 
-test('the results header stays one short line', () => {
-  const text = buildResultBlocks(`a \`b\`\n${'c'.repeat(5000)}`, 's', [])[0].text.text as string;
-  assert.ok(text.length < 300);
-  assert.equal(text.match(/`/g)?.length, 2);
-  assert.ok(!text.includes('\n'));
+const result = (source: string, title: string, heading: string | null = null) =>
+  ({ page: { source, title, url: 'https://x/y', path: ['Home', title], createdTime: '2026-12-01T00:00:00Z', docDate: null, inferredDocType: 'general' }, chunk: { heading } }) as any;
+
+test('answers list only cited sources, link code to its lines, and stay inside Slack limits', () => {
+  const answer = { summary: 'x', cited: [{ n: 2, result: result('code', 'a/PCM.cpp', 'L10-L40') }], closest: [], purchaseLinks: [], model: 'm' };
+  const [body, sources, asked] = buildAnswerBlocks(answer, `a \`b\`\n${'c'.repeat(5000)}`);
+  assert.equal(body.text.text, 'x');
+  assert.match(sources.elements[0].text, /^\[2\].*<https:\/\/x\/y#L10-L40\|a\/PCM\.cpp>/);
+  assert.ok(asked.elements[0].text.length < 300 && !asked.elements[0].text.includes('\n'));
+  const many = Array.from({ length: 40 }, (_, i) => ({ n: i, result: result('notion', 't'.repeat(300)) }));
+  for (const b of buildAnswerBlocks({ ...answer, cited: many })) assert.ok((b.text?.text ?? b.elements[0].text).length <= 3000);
 });
 
 test('"motor controller" also searches "inverter", unless an older REV is named', async () => {

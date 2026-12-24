@@ -9,6 +9,7 @@
     "start:cloud": "node scripts-run-cloud.mjs",
     "build": "tsc -p tsconfig.json",
     "index": "tsx src/indexer.ts",
+    "index:private": "tsx src/privateIndexer.ts",
     "index:encrypt": "tsx src/encryptIndex.ts",
     "enrich": "tsx src/sponsorship/enrichCli.ts",
     "draft": "tsx src/sponsorship/draftCli.ts",

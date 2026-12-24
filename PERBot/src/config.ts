@@ -72,7 +72,7 @@ export const config = {
     // Small structured tasks (arrivals order matching) — gpt-5.4-mini is plenty and ~10x cheaper/faster.
     responseModel: optionalString('OPENAI_RESPONSE_MODEL', 'gpt-5.4-mini'),
     // Writes the search answers and thread summaries teammates actually read, so it gets the bigger model.
-    answerModel: optionalString('OPENAI_ANSWER_MODEL', 'gpt-6.1-terra'),
+    answerModel: optionalString('OPENAI_ANSWER_MODEL', 'gpt-6.2-sol'),
     embeddingModel: optionalString('OPENAI_EMBEDDING_MODEL', 'text-embedding-3-small'),
     // text-embedding-3 models can be shortened; 768 dims halves the vector memory for a negligible
     // ranking loss (the bot holds every vector in RAM on a 512 MB worker).
@@ -89,11 +89,34 @@ export const config = {
     // 'openai' (default), 'groq', or 'off'. Groq's free tier caps at 8k tokens/min (~3
     // questions) and then the SDK's 429 retries added 10–20s per answer, so OpenAI is the default.
     rerankProvider: optionalString('RERANK_PROVIDER', 'openai'),
-    rerankModel: optionalString('RERANK_MODEL', 'gpt-5.4-mini'),
+    rerankModel: optionalString('RERANK_MODEL', 'gpt-6-luna'),
+    // Planning a question, purchase filters, and answers once the month's budget is spent.
+    smallModel: optionalString('SMALL_MODEL', 'gpt-6-luna'),
+    // Extra rounds of lookups the answer model may ask for before it has to answer.
+    maxLookupRounds: optionalNumber('ANSWER_MAX_LOOKUP_ROUNDS', 3),
     // How much of each hit the answer model reads: the top hit gets more room than the rest.
     topSourceChars: optionalNumber('ANSWER_TOP_SOURCE_CHARS', 6000),
     otherSourceChars: optionalNumber('ANSWER_OTHER_SOURCE_CHARS', 3000),
     reasoningEffort: optionalString('ANSWER_REASONING_EFFORT', 'medium'),
+  },
+  budget: {
+    // Spend on answering questions (USD). See services/usage.ts for what happens at each cap.
+    monthlyUsd: optionalNumber('OPENAI_MONTHLY_BUDGET_USD', 20),
+    dailyUsd: optionalNumber('OPENAI_DAILY_BUDGET_USD', 2),
+    savingModel: optionalString('OPENAI_SAVING_MODEL', 'gpt-6.1-terra'),
+    ledgerPath: path.resolve(optionalString('USAGE_LEDGER_PATH', './data/usage.json')),
+  },
+  private: {
+    // Slack + code search (privateIndexer.ts). Both lists empty = off. Public channels only.
+    slackChannels: optionalList('SLACK_SEARCH_CHANNELS'),
+    slackDays: optionalNumber('SLACK_SEARCH_DAYS', 730),
+    // "owner/repo", comma-separated. Private ones need a read-only token that covers them.
+    codeRepos: optionalList('CODE_SEARCH_REPOS'),
+    codeToken: process.env.GITHUB_CODE_TOKEN?.trim() || '',
+    refreshHours: optionalNumber('PRIVATE_INDEX_REFRESH_HOURS', 6),
+    indexPath: path.resolve(optionalString('PRIVATE_INDEX_PATH', './data/private/index.json')),
+    embeddingsPath: path.resolve(optionalString('PRIVATE_EMBEDDINGS_PATH', './data/private/embeddings.i8')),
+    slackCachePath: path.resolve(optionalString('SLACK_CACHE_PATH', './data/private/slack-cache.json')),
   },
   hunter: {
     // Contact/email enrichment + verification. Free tier = 50 credits/mo.

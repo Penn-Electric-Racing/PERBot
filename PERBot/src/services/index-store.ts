@@ -49,17 +49,22 @@ async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> 
   await fs.rename(tempPath, filePath);
 }
 
-export async function saveIndex(index: SearchIndex, embeddings: Int8Array): Promise<void> {
+export async function saveIndex(
+  index: SearchIndex,
+  embeddings: Int8Array,
+  indexPath = config.app.indexPath,
+  embeddingsPath = config.app.embeddingsPath
+): Promise<void> {
   if (embeddings.length !== index.chunks.length * index.embeddingDims) {
     throw new Error(
       `Embedding buffer has ${embeddings.length} floats; expected ${index.chunks.length} × ${index.embeddingDims}.`
     );
   }
-  await writeJsonAtomic(config.app.indexPath, index);
-  await fs.mkdir(path.dirname(config.app.embeddingsPath), { recursive: true });
-  const tempPath = `${config.app.embeddingsPath}.tmp`;
+  await writeJsonAtomic(indexPath, index);
+  await fs.mkdir(path.dirname(embeddingsPath), { recursive: true });
+  const tempPath = `${embeddingsPath}.tmp`;
   await fs.writeFile(tempPath, Buffer.from(embeddings.buffer, embeddings.byteOffset, embeddings.byteLength));
-  await fs.rename(tempPath, config.app.embeddingsPath);
+  await fs.rename(tempPath, embeddingsPath);
 }
 
 export async function readIndexFiles(
@@ -90,6 +95,11 @@ export function quantize(vec: Float32Array): { q: Int8Array; scale: number } {
   return { q, scale };
 }
 
+function splitIdentifiers(code: string): string {
+  const words = code.match(/\b[a-z0-9]+(?:[A-Z][a-z0-9]*)+\b|\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+\b/g) ?? [];
+  return [...new Set(words)].map((w) => w.replace(/([a-z0-9])([A-Z])/g, '$1 $2')).join(' ');
+}
+
 export function assembleIndex(index: SearchIndex, embeddings: Int8Array): LoadedIndex {
   const pageById = new Map(index.pages.map((p) => [p.id, p]));
   const scales = Float32Array.from(index.chunks, (c) => c.scale);
@@ -103,7 +113,9 @@ export function assembleIndex(index: SearchIndex, embeddings: Int8Array): Loaded
     else chunkIdxByPage.set(chunk.pageId, [i]);
     const page = pageById.get(chunk.pageId);
     lexicalDocs[i] = page
-      ? buildEmbedText(page.title, page.path.slice(0, -1), chunk.heading, chunk.text)
+      ? buildEmbedText(page.title, page.path.slice(0, -1), chunk.heading, chunk.text) +
+        // `sendTorqueCommand` should match "torque command".
+        (page.source === 'code' ? `\n${splitIdentifiers(`${page.title} ${chunk.text}`)}` : '')
       : chunk.text;
   }
 

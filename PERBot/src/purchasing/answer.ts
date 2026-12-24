@@ -1,5 +1,6 @@
 import { config, hasOpenAI } from '../config.js';
 import { getOpenAIClient, wellFormed } from '../services/llm.js';
+import { answerModel, recordUsage } from '../services/usage.js';
 import { teamToday } from '../utils/dates.js';
 import { logger } from '../utils/logger.js';
 import { DATE_FIELDS, GROUP_BYS, runPurchaseQuery, type PurchasePlan, type PurchaseResult } from './query.js';
@@ -109,11 +110,12 @@ Question: ${JSON.stringify(question.slice(0, 600))}
 Reply with the JSON plan.`;
 
   const response = await getOpenAIClient().responses.create({
-    model: config.answers.rerankModel,
+    model: config.answers.smallModel,
     input: wellFormed(prompt),
     reasoning: { effort: 'low' },
     text: { format: { type: 'json_schema', name: 'purchase_plan', strict: true, schema: PLAN_SCHEMA } },
   }, { timeout: 30_000 });
+  await recordUsage(config.answers.smallModel, response.usage);
   const plan = sanitizePlan(extractJson(response.output_text ?? ''));
   logger.info(`Purchasing plan: ${JSON.stringify(plan)}`);
   return plan;
@@ -175,8 +177,8 @@ export async function lookupPurchases(question: string, rowLimit = 40): Promise<
 }
 
 /** The lookup as text for an answer that also reads the docs; rows are numbered [P1], [P2], … */
-export function purchasesAsSource(result: PurchaseResult): string {
-  return `${describeResult(result)}\nRows:\n${result.rows.map((r, i) => rowLine(r, i + 1).replace(/^\[/, '[P')).join('\n') || '(none)'}`;
+export function purchasesAsSource(result: PurchaseResult, offset = 0): string {
+  return `${describeResult(result)}\nRows:\n${result.rows.map((r, i) => rowLine(r, offset + i + 1).replace(/^\[/, '[P')).join('\n') || '(none)'}`;
 }
 
 export async function answerPurchasing(question: string, asker?: string): Promise<PurchasingAnswer> {
@@ -209,11 +211,13 @@ ${describeResult(result)}
 Rows:
 ${result.rows.map((r, i) => rowLine(r, i + 1)).join('\n') || '(none)'}`;
 
+  const model = await answerModel();
   const response = await getOpenAIClient().responses.create({
-    model: config.openai.answerModel,
+    model,
     input: wellFormed(prompt),
     reasoning: { effort: 'low' },
   }, { timeout: 60_000 });
+  await recordUsage(model, response.usage);
   return {
     summary: response.output_text?.trim() || "I searched the purchasing database but couldn't write an answer.",
     rows: result.rows,

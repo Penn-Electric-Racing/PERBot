@@ -42,6 +42,11 @@ const CASES: Case[] = [
   { text: 'what display model do i have for dashboard', kind: 'lookup', sources: ['docs', 'purchasing'], notQuestion: /Alex/ },
   { text: 'did we order the screen for DAQDASH REV12 yet?', kind: 'lookup', sources: ['purchasing'], notQuestion: /PERBot/ },
   { text: 'what of mine still hasnt come in', kind: 'lookup', sources: ['purchasing'], question: /Alex/ },
+  // Slack and code
+  { text: 'what CAN ID does the PCM send torque commands on', kind: 'lookup', sources: ['code'] },
+  { text: 'why is the dashboard showing a BSPD fault, did anyone figure that out', kind: 'lookup', sources: ['slack'] },
+  { text: 'who is dealing with the trailer right now', kind: 'lookup', sources: ['slack'] },
+  { text: 'what overtemp threshold does the bms use', kind: 'lookup', sources: ['docs', 'code'] },
   // Dates
   { text: 'what happened at workday today', kind: 'lookup', sources: ['docs'], since: /^2026-12-0[59]$/ },
   { text: 'what did software do last week', kind: 'lookup', sources: ['docs'], since: /^2026-1(1-(29|30)|2-0[12])$/ },
