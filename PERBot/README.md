@@ -181,6 +181,17 @@ npm start
 @PERBot what do we have on accumulator shutdown logic?
 ```
 
+How a mention is answered (`src/services/plan.ts`):
+1. A small model plans it: what is being asked (resolving "it" and "they" from the thread), whether to
+   look in the docs, the purchasing database or both, extra searches in the docs' own words, and dates
+   for questions like "last week".
+2. The lookups run. Thread messages only help understand the question; they are never used as evidence.
+3. The answer model writes the reply from the results.
+
+Messages suggesting someone is hurt or in danger get a plain reply with emergency numbers, never a joke.
+Other bots get at most 6 replies per thread in 10 minutes. After changing the planner prompt, run
+`npm run plan:eval`; after changing search, run `npm run search:eval`.
+
 ### Purchasing questions
 Mentions about the team's own orders are answered from the Purchasing (PEFS) Notion database
 (`src/purchasing/`), read live with a 3-minute cache. They cover whether something was ordered,

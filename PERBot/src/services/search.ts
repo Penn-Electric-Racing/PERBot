@@ -3,8 +3,9 @@ import type { ChunkRecord, PageRecord, ParsedQuery, SearchResponse, SearchResult
 import { bm25Query } from '../utils/bm25.js';
 import { reciprocalRankFusion } from '../utils/rrf.js';
 import { contentTerms, excerptAroundMatch, tokenize } from '../utils/text.js';
+import { addDays } from '../utils/dates.js';
 import type { LoadedIndex } from './index-store.js';
-import { embedQuery, rerankResults } from './llm.js';
+import { embedTexts, rerankResults } from './llm.js';
 
 /**
  * Hybrid retrieval over chunks:
@@ -64,6 +65,20 @@ const GLOSSARY: Record<string, string[]> = {
   canbus: ['can', 'bus'],
   dti: ['drivetrain', 'innovation', 'inverter'],
 };
+
+/**
+ * Older docs say "motor controller" where REV12 docs say "inverter", so the old name alone ranks old
+ * seasons first. One-way (the reverse pulls old pages into "inverter" questions), and skipped when
+ * the question names an older REV.
+ */
+const MOTOR_CONTROLLER = /\b(?:motor controllers?|mocs?)\b/i;
+const INVERTER_TERMS = ['inverter', 'inverters', 'dti'];
+const INVERTER_WEIGHT = 0.6;
+
+function namesOlderRev(query: string): boolean {
+  const current = config.app.currentRev.replace(/\D/g, '');
+  return [...query.matchAll(/\brev\s?(\d{1,2}|x)\b/gi)].some((m) => m[1] !== current);
+}
 
 /** Glossary keys that are also ordinary words; only expanded when typed in capitals ("AIR", "CAN"). */
 const UPPERCASE_ONLY = new Set(['can', 'air', 'airs', 'di', 'ts', 'tc', 'tv', 'dash', 'ses']);
@@ -125,7 +140,7 @@ function passesFilters(parsed: ParsedQuery, page: PageRecord): boolean {
   return true;
 }
 
-function expandTerms(query: string): Array<{ term: string; weight: number }> {
+export function expandTerms(query: string): Array<{ term: string; weight: number }> {
   const typed = tokenize(query);
   const out = new Map<string, number>();
   for (const t of typed) out.set(t, 1);
@@ -140,6 +155,9 @@ function expandTerms(query: string): Array<{ term: string; weight: number }> {
     } else if (words.length > 1 && joined.includes(words.join(' ')) && !out.has(acronym)) {
       out.set(acronym, 0.8);
     }
+  }
+  if (MOTOR_CONTROLLER.test(query) && !namesOlderRev(query)) {
+    for (const w of INVERTER_TERMS) if (!out.has(w)) out.set(w, INVERTER_WEIGHT);
   }
   return [...out.entries()].map(([term, weight]) => ({ term, weight }));
 }
@@ -171,8 +189,40 @@ export interface RankedPage {
   titleMatch: number;
 }
 
+/**
+ * The date a page is about: parsed at index time from the title, else "12/5 Operations Meeting" plus
+ * the year it was created, else the creation date for meeting notes and updates. Null for the rest:
+ * a design doc's creation date says little about when its content applies.
+ */
+export function pageDate(page: PageRecord): string | null {
+  const created = page.createdTime.slice(0, 10);
+  // Typos and "9SLASH24SLASH29" titles parse to years that haven't happened.
+  if (page.docDate && page.docDate.slice(0, 4) <= String(new Date().getUTCFullYear())) return page.docDate.slice(0, 10);
+  if (!created) return null;
+  const md = page.title.match(/^\s*(\d{1,2})\/(\d{1,2})(?!\d|\/)/);
+  if (md && Number(md[1]) >= 1 && Number(md[1]) <= 12 && Number(md[2]) >= 1 && Number(md[2]) <= 31) {
+    const rest = `${md[1]!.padStart(2, '0')}-${md[2]!.padStart(2, '0')}`;
+    const year = Number(created.slice(0, 4));
+    // Notes are made around the meeting, so take the year that puts the two closest together.
+    const distance = (y: number) => Math.abs(Date.parse(`${y}-${rest}`) - Date.parse(created));
+    const best = [year - 1, year, year + 1].filter((y) => !Number.isNaN(distance(y))).sort((a, b) => distance(a) - distance(b))[0];
+    if (best) return `${best}-${rest}`;
+  }
+  return page.inferredDocType === 'meeting_notes' || /\b(meeting|notes|updates?|minutes|agenda)\b/i.test(page.title) ? created : null;
+}
+
+export interface DateWindow {
+  since?: string;
+  until?: string;
+}
+
+function inWindow(page: PageRecord, w: DateWindow): boolean {
+  const d = pageDate(page);
+  return Boolean(d) && (!w.since || d! >= w.since) && (!w.until || d! <= w.until);
+}
+
 /** Deterministic ranking (query embedding aside): fused chunk scores → boosted page list. */
-export function rankPages(loaded: LoadedIndex, parsed: ParsedQuery, queryEmbedding: Float32Array): RankedPage[] {
+export function rankPages(loaded: LoadedIndex, parsed: ParsedQuery, queryEmbedding: Float32Array, window?: DateWindow): RankedPage[] {
   const queryText = parsed.cleaned || parsed.raw;
   const { index } = loaded;
 
@@ -183,7 +233,7 @@ export function rankPages(loaded: LoadedIndex, parsed: ParsedQuery, queryEmbeddi
     let ok = pageAllowed.get(pid);
     if (ok === undefined) {
       const page = loaded.pageById.get(pid);
-      ok = page ? passesFilters(parsed, page) : false;
+      ok = page ? passesFilters(parsed, page) && (!window || inWindow(page, window)) : false;
       pageAllowed.set(pid, ok);
     }
     allowed[c] = ok ? 1 : 0;
@@ -278,9 +328,25 @@ export function interleave(fused: RankedPage[], reranked: RankedPage[]): RankedP
   return out;
 }
 
-export interface SearchOptions {
+/**
+ * Folds the extra searches into the question's own ranking. The question keeps double weight and its
+ * top hit (right ~90% of the time on the golden set); the others surface pages it missed.
+ */
+export function mergeRankings(main: RankedPage[], extras: RankedPage[][]): RankedPage[] {
+  if (extras.every((e) => e.length === 0)) return main;
+  const lists = [main, main, ...extras].map((l) => l.slice(0, 30));
+  const byId = new Map<string, RankedPage>();
+  for (const r of lists.flat()) if (!byId.has(r.page.id)) byId.set(r.page.id, r);
+  const fused = reciprocalRankFusion(lists.map((l) => l.map((r) => r.page.id)));
+  const merged = [...fused].sort((a, b) => b[1] - a[1]).map(([id]) => byId.get(id)!);
+  return main[0] ? [main[0], ...merged.filter((r) => r.page.id !== main[0]!.page.id)] : merged;
+}
+
+export interface SearchOptions extends DateWindow {
   rerank?: boolean;
   topK?: number;
+  /** The same question in other words (from the planner). */
+  searches?: string[];
 }
 
 export async function searchIndex(loaded: LoadedIndex, rawQuery: string, opts: SearchOptions = {}): Promise<SearchResponse> {
@@ -288,8 +354,29 @@ export async function searchIndex(loaded: LoadedIndex, rawQuery: string, opts: S
   const queryText = parsed.cleaned || parsed.raw;
   const topK = opts.topK ?? config.app.topKResults;
 
-  const queryEmbedding = await embedQuery(queryText);
-  const ranked = rankPages(loaded, parsed, queryEmbedding);
+  const extras = (opts.searches ?? []).map(parseQuery).filter((p) => p.cleaned);
+  const vectors = await embedTexts([queryText, ...extras.map((p) => p.cleaned)]);
+  if (!vectors[0]) throw new Error('Embedding returned empty result for query.');
+  const all = [parsed, ...extras];
+  const rank = (window?: DateWindow) => {
+    const [main, ...rest] = all.map((p, i) => rankPages(loaded, p, vectors[i]!, window));
+    return mergeRankings(main!, rest);
+  };
+  let ranked = rank();
+  if (opts.since || opts.until) {
+    // Pages from the window go first; the rest still follow in case the notes are undated.
+    let dated = rank({ since: opts.since, until: opts.until }).slice(0, 5);
+    if (dated.length < 2 && opts.since) {
+      // Nothing written up yet: offer the most recent notes before the window, newest first.
+      const before = rank({ since: addDays(opts.since, -28), until: opts.until });
+      const have = new Set(dated.map((r) => r.page.id));
+      const newest = before.filter((r) => !have.has(r.page.id)).slice(0, 10);
+      newest.sort((a, b) => pageDate(b.page)!.localeCompare(pageDate(a.page)!));
+      dated = [...dated, ...newest.slice(0, 4)];
+    }
+    const ids = new Set(dated.map((r) => r.page.id));
+    ranked = [...dated, ...ranked.filter((r) => !ids.has(r.page.id))];
+  }
   if (ranked.length === 0) return { results: [], weak: true };
 
   let ordered = ranked.slice(0, RERANK_CANDIDATES);

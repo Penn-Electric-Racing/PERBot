@@ -21,20 +21,31 @@ export interface ResultMeta {
   weak?: boolean;
   indexedPages?: number;
   generatedAt?: string;
+  /** Links to the purchasing rows the answer cited. */
+  purchaseLinks?: string[];
+}
+
+/** One line, no backticks (they'd end the code span), and short enough for Slack's block limit. */
+function queryLabel(query: string): string {
+  const line = query.replace(/`/g, "'").replace(/\s+/g, ' ').trim();
+  return escapeSlack(line.length > 200 ? `${line.slice(0, 199)}…` : line);
 }
 
 export function buildResultBlocks(query: string, summary: string, results: SearchResult[], meta: ResultMeta = {}): any[] {
   const blocks: any[] = [
     {
       type: 'section',
-      text: { type: 'mrkdwn', text: `*PERBot results for:* \`${escapeSlack(query)}\`` },
+      text: { type: 'mrkdwn', text: `*PERBot results for:* \`${queryLabel(query)}\`` },
     },
     {
       type: 'section',
       text: { type: 'mrkdwn', text: summary.slice(0, 2900) },
     },
-    { type: 'divider' },
   ];
+  if (meta.purchaseLinks?.length) {
+    blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `:package: ${meta.purchaseLinks.join('\n')}`.slice(0, 2900) } });
+  }
+  blocks.push({ type: 'divider' });
 
   if (results.length === 0) {
     blocks.push({

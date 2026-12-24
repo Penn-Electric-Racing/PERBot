@@ -14,10 +14,14 @@ import {
   type LoadedIndex,
 } from './services/index-store.js';
 import { downloadIndexFromRelease, fetchIndexStamp } from './services/index-downloader.js';
-import { contextForResult, searchIndex } from './services/search.js';
-import { answerPurchasing, buildPurchasingBlocks } from './purchasing/answer.js';
-import { answerFromSources, chatReply, classifyMention, summarizeThread, type ThreadMessage } from './services/llm.js';
-import { buildResultBlocks } from './services/slack-format.js';
+import { contextForResult, pageDate, searchIndex } from './services/search.js';
+import { answerPurchasing, buildPurchasingBlocks, citedRowLinks, lookupPurchases, purchasesAsSource } from './purchasing/answer.js';
+import { answerFromSources, chatReply, seriousReply, summarizeThread, type ThreadMessage } from './services/llm.js';
+import { parseMention, taggedUsers } from './services/mention.js';
+import { planMention, type MentionPlan } from './services/plan.js';
+import { teamToday } from './utils/dates.js';
+import { botTurnAllowed } from './utils/botLoop.js';
+import { buildResultBlocks, type ResultMeta } from './services/slack-format.js';
 import { registerNotifyActions } from './notify/actions.js';
 import { registerOpsTaskActions } from './opsTasks/actions.js';
 import { assignFromMention, registerAssignCommand, registerAssignShortcut } from './opsTasks/assign.js';
@@ -41,13 +45,6 @@ let reindexInProgress = false;
 let loadedStamp: string | null = null;
 /** One in-flight load at a time: concurrent /dt calls during startup all await the same promise. */
 let loading: Promise<LoadedIndex | null> | null = null;
-
-function cleanMentionText(text: string): string {
-  return text
-    .replace(/<@[^>]+>/g, ' ')
-    .replace(/^\s*PERBot[:,\-]?\s*/i, '')
-    .trim();
-}
 
 function userCanReindex(userId?: string): boolean {
   if (!userId) return false;
@@ -160,10 +157,11 @@ async function refreshIndexIfNewer(): Promise<void> {
 interface Answer {
   summary: string;
   results: Awaited<ReturnType<typeof searchIndex>>['results'];
-  meta: { weak?: boolean; indexedPages?: number; generatedAt?: string };
+  meta: ResultMeta;
 }
 
-async function answerQuery(query: string): Promise<Answer> {
+async function answerQuery(plan: MentionPlan, asker?: string): Promise<Answer> {
+  const { question: query, searches, since, until } = plan;
   const loaded = await ensureIndexLoaded();
   if (!loaded) {
     const status = await loadStatus();
@@ -177,9 +175,20 @@ async function answerQuery(query: string): Promise<Answer> {
     };
   }
 
-  const { results, weak } = await searchIndex(loaded, query, {
-    topK: Math.max(config.app.topKResults, config.app.maxResultsToSummarize),
-  });
+  const [{ results, weak }, purchases] = await Promise.all([
+    searchIndex(loaded, query, {
+      topK: Math.max(config.app.topKResults, config.app.maxResultsToSummarize),
+      searches,
+      since,
+      until,
+    }),
+    plan.sources.includes('purchasing')
+      ? lookupPurchases(query, 20).catch((err) => {
+          logger.warn('Purchasing lookup failed; answering from the docs only.', err);
+          return null;
+        })
+      : null,
+  ]);
   const sources = results.slice(0, config.app.maxResultsToSummarize).map((r, i) => ({
     n: i + 1,
     title: r.page.title,
@@ -187,13 +196,25 @@ async function answerQuery(query: string): Promise<Answer> {
     url: r.page.url,
     isHistorical: r.page.isHistorical,
     revNumber: r.page.revNumber,
+    date: pageDate(r.page),
     text: contextForResult(loaded, r, i === 0 ? config.answers.topSourceChars : config.answers.otherSourceChars),
   }));
-  const summary = await answerFromSources(query, sources, weak);
+  const summary = await answerFromSources(query, sources, weak, {
+    today: teamToday(),
+    asker,
+    since,
+    until,
+    purchases: purchases?.matched ? purchasesAsSource(purchases) : undefined,
+  });
   return {
     summary,
     results,
-    meta: { weak, indexedPages: loaded.index.pages.length, generatedAt: loaded.index.generatedAt },
+    meta: {
+      weak,
+      indexedPages: loaded.index.pages.length,
+      generatedAt: loaded.index.generatedAt,
+      purchaseLinks: purchases ? citedRowLinks(summary, purchases.rows, 'P') : [],
+    },
   };
 }
 
@@ -267,7 +288,9 @@ app.command('/dt', async ({ ack, command, client }) => {
       ],
     });
 
-    const { summary, results, meta } = await answerQuery(query);
+    // /dt always searches the docs; the plan only adds better searches and dates.
+    const plan = await planMention({ mention: { full: query, request: query }, inThread: false });
+    const { summary, results, meta } = await answerQuery({ ...plan, sources: ['docs'] });
     await client.chat.postMessage({
       channel: command.channel_id,
       thread_ts: parent.ts,
@@ -399,14 +422,19 @@ async function displayName(client: any, userId: string): Promise<string> {
   return name;
 }
 
-async function fetchThread(client: any, channel: string, threadTs: string, botUserId?: string): Promise<ThreadMessage[]> {
+async function namesFor(client: any, ids: string[]): Promise<Map<string, string>> {
+  return new Map(await Promise.all(ids.map(async (id) => [id, await displayName(client, id)] as const)));
+}
+
+async function fetchThread(client: any, channel: string, threadTs: string, botUserId?: string, beforeTs?: string): Promise<ThreadMessage[]> {
   const res = await client.conversations.replies({ channel, ts: threadTs, limit: 200 });
   const messages: ThreadMessage[] = [];
   for (const m of res.messages ?? []) {
-    if (!m.text) continue;
-    if (botUserId && m.user === botUserId) continue;
-    const name = m.user ? await displayName(client, m.user) : m.username || 'someone';
-    messages.push({ name, text: m.text });
+    if (!m.text || m.ts === beforeTs) continue;
+    const isSelf = Boolean(botUserId && m.user === botUserId);
+    const name = isSelf ? 'PERBot' : m.user ? await displayName(client, m.user) : m.username || 'someone';
+    const names = await namesFor(client, taggedUsers(m.text));
+    messages.push({ name, text: m.text.replace(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g, (_: string, id: string) => `@${names.get(id) ?? id}`), isSelf });
   }
   return messages;
 }
@@ -439,7 +467,16 @@ app.event('app_mention', async ({ event, client, context }) => {
     return;
   }
 
-  const query = cleanMentionText(rawText);
+  // Two bots that tag each other would otherwise answer forever.
+  const fromBot = Boolean((event as any).bot_id);
+  if (fromBot && !botTurnAllowed(`${event.channel}:${threadTs}`)) {
+    logger.warn(`Ignoring a bot mention in ${event.channel}: too many bot turns in this thread.`);
+    return;
+  }
+
+  const userId: string | undefined = (event as any).user;
+  const tagged = await namesFor(client, taggedUsers(rawText, context.botUserId));
+  const mention = parseMention(rawText, context.botUserId, tagged);
   const reply = (text: string, blocks?: any[]) =>
     client.chat.postMessage({
       channel: event.channel,
@@ -450,49 +487,63 @@ app.event('app_mention', async ({ event, client, context }) => {
       unfurl_media: false,
     });
 
-  if (!query) {
+  if (!mention.full) {
     await reply('Ask me a PER docs question after mentioning me. Example: `@PERBot what changed in REV11 chassis?`');
     return;
   }
 
   try {
-    const intent = await classifyMention(query, inThread);
-    logger.info(`Mention intent=${intent} inThread=${inThread} text="${query.slice(0, 80)}"`);
+    const [askerName, thread] = await Promise.all([
+      userId ? displayName(client, userId) : undefined,
+      inThread
+        ? fetchThread(client, event.channel, event.thread_ts!, context.botUserId, event.ts).catch((err) => {
+            logger.warn('Could not read the thread; answering without it.', err);
+            return [] as ThreadMessage[];
+          })
+        : ([] as ThreadMessage[]),
+    ]);
+    const asker = askerName !== userId ? askerName : undefined;
+    const plan = await planMention({ mention, thread, inThread, asker });
+    const { question } = plan;
+    logger.info(
+      `Mention intent=${plan.kind}${plan.sources.length ? `:${plan.sources.join('+')}` : ''} inThread=${inThread} question="${question.slice(0, 120)}"` +
+        (plan.since || plan.until ? ` dates=${plan.since ?? ''}..${plan.until ?? ''}` : '')
+    );
 
-    if (intent === 'chat') {
-      const userId: string | undefined = (event as any).user;
-      const name = userId ? await displayName(client, userId) : undefined;
+    if (plan.kind === 'serious') {
+      await reply(await seriousReply(mention.request));
+      return;
+    }
+
+    if (plan.kind === 'chat') {
       // Keep the other people in the message ("roast @sam") as names the reply can tag back.
-      const ids = [...new Set([...withoutBot.matchAll(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g)].map((m) => m[1]!))];
-      const people = await Promise.all(ids.map(async (id) => ({ id, name: await displayName(client, id) })));
-      let chatText = withoutBot.replace(/^\s*PERBot[:,\-]?\s*/i, '');
-      for (const p of people) chatText = chatText.replace(new RegExp(`<@${p.id}(?:\\|[^>]*)?>`, 'g'), `@${p.name}`);
-      await reply(await chatReply(chatText || query, name && name !== userId ? { id: userId!, name } : undefined, people));
+      const people = [...tagged].map(([id, name]) => ({ id, name }));
+      await reply(await chatReply(mention.full, asker ? { id: userId!, name: asker } : undefined, people));
       return;
     }
 
-    if (intent === 'purchasing') {
-      const answer = await answerPurchasing(query);
-      await reply(answer.summary.slice(0, 2900), buildPurchasingBlocks(answer));
-      return;
-    }
-
-    if (intent === 'thread') {
-      const messages = await fetchThread(client, event.channel, event.thread_ts!, context.botUserId);
-      if (messages.length === 0) {
+    if (plan.kind === 'thread') {
+      if (thread.every((m) => m.isSelf)) {
         await reply("I couldn't read this thread (I may not have history access in this channel).");
         return;
       }
-      const summary = await summarizeThread(query, messages);
+      const summary = await summarizeThread(mention.request, thread);
       await reply(summary, [{ type: 'section', text: { type: 'mrkdwn', text: summary.slice(0, 2900) } }]);
       return;
     }
 
-    const { summary, results, meta } = await answerQuery(query);
-    await reply(`PERBot results for: ${query}`, buildResultBlocks(query, summary, results, meta));
+    if (!plan.sources.includes('docs')) {
+      const answer = await answerPurchasing(question, asker);
+      await reply(answer.summary.slice(0, 2900), buildPurchasingBlocks(answer));
+      return;
+    }
+
+    const { summary, results, meta } = await answerQuery(plan, asker);
+    // The text is what notifications show and what a follow-up in this thread reads back.
+    await reply(summary.slice(0, 2900), buildResultBlocks(question, summary, results, meta));
   } catch (error) {
     logger.error('Mention handler failed.', error);
-    await reply('PERBot hit an error while answering. Check Render logs and try `/indexstatus`.');
+    await reply('Something broke while I was answering that. Try again in a minute; if it keeps happening, tell a PERBot maintainer.');
   }
 });
 
