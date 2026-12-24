@@ -23,11 +23,17 @@ export interface ResultMeta {
   generatedAt?: string;
 }
 
+/** One line, no backticks (they'd end the code span), and short enough for Slack's block limit. */
+function queryLabel(query: string): string {
+  const line = query.replace(/`/g, "'").replace(/\s+/g, ' ').trim();
+  return escapeSlack(line.length > 200 ? `${line.slice(0, 199)}…` : line);
+}
+
 export function buildResultBlocks(query: string, summary: string, results: SearchResult[], meta: ResultMeta = {}): any[] {
   const blocks: any[] = [
     {
       type: 'section',
-      text: { type: 'mrkdwn', text: `*PERBot results for:* \`${escapeSlack(query)}\`` },
+      text: { type: 'mrkdwn', text: `*PERBot results for:* \`${queryLabel(query)}\`` },
     },
     {
       type: 'section',

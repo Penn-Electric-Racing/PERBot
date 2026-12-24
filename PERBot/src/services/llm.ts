@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
 import { config, hasGroq, hasOpenAI } from '../config.js';
 import { logger } from '../utils/logger.js';
+import { clipMiddle, needsExtraction, type MentionText } from './mention.js';
 
 /** Embedding requests carry up to this many inputs (OpenAI allows 2048; chunks are ≤ ~400 tokens). */
 const EMBEDDING_BATCH_SIZE = 100;
@@ -253,6 +254,7 @@ Rules:
 - Never invent PER-specific facts: the team's designs, part choices, decisions, dates, or anything about a specific teammate. If the question is about PER specifically and the docs don't say, say so and suggest who or where to ask instead of guessing; general background on the topic is still fine.
 - Never state facts or rumors about a real person (events, relationships, grades, health, looks) that the sources don't directly state, even in a general answer.
 - When sources disagree or come from different seasons, prefer the current season and say what changed. Say when something comes from a historical (older REV) page.
+- Say what kind of source a claim rests on when it isn't documentation of the finished thing: a test plan, proposal, design review or to-do list describes what is intended, not what was built or verified ("per the test plan, the inverter should…"). Don't treat personal docs (interview prep, resumes, reflections) as authoritative when a design or documentation page covers the same thing.
 - If the question is clearly a joke or a dig at a teammate, add one short line roasting them back — playful, team-flavored, no disclaimers.
 - Match length to the question: a quick fact or definition in 1–3 sentences; a how-to as short numbered steps; an explain/why/compare question in up to ~200 words, using "•" bullets where it helps.
 - Slack mrkdwn: *bold* for key terms, no headers, no markdown links. Stay under 2,500 characters.
@@ -276,12 +278,23 @@ ${sourceText}`;
 
 export type MentionIntent = 'docs' | 'purchasing' | 'thread' | 'chat';
 
-const THREAD_HINT = /\b(summari[sz]e|tl;?dr|recap|catch me up|what did (?:we|they|\w+) (?:say|decide|conclude)|this thread|the thread|above)\b/i;
+export interface MentionRoute {
+  intent: MentionIntent;
+  /** The question to search for: the request without its preamble. */
+  question: string;
+}
+
+/**
+ * Only openings that ask for the thread itself. Merely mentioning "the thread" or "above" must not
+ * match: a thread answer repeats what people said there instead of looking anything up.
+ */
+const THREAD_HINT =
+  /^(?:(?:hey|hi|ok|please|pls|can you|could you|can u)[\s,]+)*(?:summari[sz]e(?:\s+(?:this|the|that|our|it)\b|\s*[.!?]*$)|tl;?dr\b|recap\b|catch me up\b|what did (?:we|they) (?:say|decide|conclude)\b)/i;
 
 const PURCHASING_HINT =
   /\b(?:(?:did|have|has) (?:we|you|they|\w+) (?:order|buy|purchase|get)|(?:been|was|were|get|got) (?:ordered|purchased|delivered)|(?:arrived?|arrival|shipped|delivered)\b.*\b(?:yet|status)|order status|ready for pickup|pefs|benbuys|purchas(?:e|es|ed|ing)\b|how much (?:have|did|has) (?:we|\w+) spen[dt])/i;
 
-function heuristicIntent(text: string, inThread: boolean): MentionIntent {
+export function heuristicIntent(text: string, inThread: boolean): MentionIntent {
   const t = text.trim();
   if (inThread && THREAD_HINT.test(t)) return 'thread';
   if (PURCHASING_HINT.test(t)) return 'purchasing';
@@ -291,39 +304,47 @@ function heuristicIntent(text: string, inThread: boolean): MentionIntent {
 }
 
 /**
- * Decides what a `@PERBot …` mention is asking for. Heuristics catch the obvious cases; Groq
- * settles the rest ("let her re-send it" is chatter, "how is the PCM box wired" is docs).
+ * Decides what a `@PERBot …` mention is asking for, and pulls the question out of longer messages.
+ * Heuristics catch the obvious cases; Groq settles the rest ("let her re-send it" is chatter,
+ * "how is the PCM box wired" is docs).
  */
-export async function classifyMention(text: string, inThread: boolean): Promise<MentionIntent> {
-  const guess = heuristicIntent(text, inThread);
-  if (!hasGroq()) return guess;
-  if (guess === 'thread') return guess;
+export async function routeMention(mention: MentionText, inThread: boolean): Promise<MentionRoute> {
+  const { full, request } = mention;
+  const guess: MentionRoute = { intent: heuristicIntent(request, inThread), question: request };
+  if (!hasGroq() || guess.intent === 'thread') return guess;
+  const extract = needsExtraction(mention);
 
   const prompt = `Classify a Slack message addressed to PERBot, a bot that answers questions from Penn Electric Racing's engineering documentation.
 Intents:
 - "docs": any genuine question or request for information — about the team, the car, its subsystems, processes, tools, parts or history, and also general engineering, school, or other questions PERBot can answer from general knowledge.
 - "purchasing": about the team's OWN purchases in its purchasing database — whether something has been ordered/bought, arrival or delivery status, what's ready for pickup, what someone ordered, what we bought from a vendor, order batches, spending or cost totals of things we bought. ("did we order the AIRs?", "has the DigiKey order arrived", "how much has accumulator spent this season", "what's still not here"). NOT general price questions ("how much does a Raspberry Pi cost") or how-to-order process questions ("how do I submit a PEFS order" → docs).
-- "thread": asks PERBot to summarize, recap, or answer from the current conversation thread (only possible when in_thread is true).
+- "thread": explicitly asks PERBot to summarize or recap the current conversation thread, or what people in it said or decided (only possible when in_thread is true). A question about the car, the docs or an order is "docs" or "purchasing" even when it is asked inside a thread, mentions the thread, or was already discussed there.
 - "chat": banter, reactions, jokes, gossip-bait about teammates, requests to roast, rank or rate teammates ("roast Sam", "who's the worst driver on the team", "who broke the car"), requests PERBot obviously can't do (order food, send money), instructions to people, insults, thanks — anything that is not a sincere information request.
 
 in_thread: ${inThread}
-message: ${JSON.stringify(text.slice(0, 500))}
-
-Reply with ONLY JSON: {"intent": "docs" | "purchasing" | "thread" | "chat"}`;
+message: ${JSON.stringify(clipMiddle(full, 4000))}
+${extract ? `
+The message has more in it than the request. ${request !== full ? `The part addressed to PERBot is most likely: ${JSON.stringify(clipMiddle(request, 1500))}` : 'The request is often the last sentence, after some context.'}
+Classify the request, not the context around it: a real question after a joke or a long recap is still "docs" or "purchasing".
+Also return "question": the request as one short standalone question, in the writer's own words. Drop greetings, recaps and commentary. Use the context only to replace words like "it" or "they" with what they refer to. Never put an answer or a claim from the context into the question.
+` : ''}
+Reply with ONLY JSON: {"intent": "docs" | "purchasing" | "thread" | "chat"${extract ? ', "question": "..."' : ''}}`;
 
   try {
     const response = await getGroqClient().chat.completions.create({
       model: config.groq.model,
-      messages: [{ role: 'user', content: prompt }],
+      messages: [{ role: 'user', content: wellFormed(prompt) }],
       temperature: 0,
       reasoning_effort: 'low',
-      max_tokens: 200,
+      max_tokens: extract ? 600 : 200,
       response_format: { type: 'json_object' },
     });
     const raw = response.choices[0]?.message?.content ?? '';
-    const parsed = JSON.parse(raw) as { intent?: string };
-    if (parsed.intent === 'thread' && !inThread) return 'docs';
-    if (['docs', 'purchasing', 'thread', 'chat'].includes(parsed.intent ?? '')) return parsed.intent as MentionIntent;
+    const parsed = JSON.parse(raw) as { intent?: string; question?: unknown };
+    const question =
+      extract && typeof parsed.question === 'string' && parsed.question.trim() ? parsed.question.trim().slice(0, 600) : request;
+    if (parsed.intent === 'thread' && !inThread) return { intent: 'docs', question };
+    if (['docs', 'purchasing', 'thread', 'chat'].includes(parsed.intent ?? '')) return { intent: parsed.intent as MentionIntent, question };
   } catch (err) {
     logger.warn('Mention classifier failed; using heuristic.', err);
   }
@@ -388,7 +409,7 @@ The few lines you don't cross (it's a team Slack, these hurt for real): nothing 
 
 Slack mrkdwn, no headers, under 45 words. Don't start with "Ah" or "Oh".
 ${cast ? `\nPeople in this message:\n${cast}\n` : ''}
-Message: ${JSON.stringify(text.slice(0, 500))}`;
+Message: ${JSON.stringify(clipMiddle(text, 1500))}`;
 
   try {
     const response = await getOpenAIClient().responses.create({

@@ -16,7 +16,8 @@ import {
 import { downloadIndexFromRelease, fetchIndexStamp } from './services/index-downloader.js';
 import { contextForResult, searchIndex } from './services/search.js';
 import { answerPurchasing, buildPurchasingBlocks } from './purchasing/answer.js';
-import { answerFromSources, chatReply, classifyMention, summarizeThread, type ThreadMessage } from './services/llm.js';
+import { answerFromSources, chatReply, routeMention, summarizeThread, type ThreadMessage } from './services/llm.js';
+import { parseMention } from './services/mention.js';
 import { buildResultBlocks } from './services/slack-format.js';
 import { registerNotifyActions } from './notify/actions.js';
 import { registerOpsTaskActions } from './opsTasks/actions.js';
@@ -41,13 +42,6 @@ let reindexInProgress = false;
 let loadedStamp: string | null = null;
 /** One in-flight load at a time: concurrent /dt calls during startup all await the same promise. */
 let loading: Promise<LoadedIndex | null> | null = null;
-
-function cleanMentionText(text: string): string {
-  return text
-    .replace(/<@[^>]+>/g, ' ')
-    .replace(/^\s*PERBot[:,\-]?\s*/i, '')
-    .trim();
-}
 
 function userCanReindex(userId?: string): boolean {
   if (!userId) return false;
@@ -439,7 +433,7 @@ app.event('app_mention', async ({ event, client, context }) => {
     return;
   }
 
-  const query = cleanMentionText(rawText);
+  const mention = parseMention(rawText, context.botUserId);
   const reply = (text: string, blocks?: any[]) =>
     client.chat.postMessage({
       channel: event.channel,
@@ -450,14 +444,14 @@ app.event('app_mention', async ({ event, client, context }) => {
       unfurl_media: false,
     });
 
-  if (!query) {
+  if (!mention.full) {
     await reply('Ask me a PER docs question after mentioning me. Example: `@PERBot what changed in REV11 chassis?`');
     return;
   }
 
   try {
-    const intent = await classifyMention(query, inThread);
-    logger.info(`Mention intent=${intent} inThread=${inThread} text="${query.slice(0, 80)}"`);
+    const { intent, question: query } = await routeMention(mention, inThread);
+    logger.info(`Mention intent=${intent} inThread=${inThread} question="${query.slice(0, 120)}"`);
 
     if (intent === 'chat') {
       const userId: string | undefined = (event as any).user;
@@ -467,7 +461,7 @@ app.event('app_mention', async ({ event, client, context }) => {
       const people = await Promise.all(ids.map(async (id) => ({ id, name: await displayName(client, id) })));
       let chatText = withoutBot.replace(/^\s*PERBot[:,\-]?\s*/i, '');
       for (const p of people) chatText = chatText.replace(new RegExp(`<@${p.id}(?:\\|[^>]*)?>`, 'g'), `@${p.name}`);
-      await reply(await chatReply(chatText || query, name && name !== userId ? { id: userId!, name } : undefined, people));
+      await reply(await chatReply(chatText || mention.full, name && name !== userId ? { id: userId!, name } : undefined, people));
       return;
     }
 
@@ -483,13 +477,13 @@ app.event('app_mention', async ({ event, client, context }) => {
         await reply("I couldn't read this thread (I may not have history access in this channel).");
         return;
       }
-      const summary = await summarizeThread(query, messages);
+      const summary = await summarizeThread(mention.request, messages);
       await reply(summary, [{ type: 'section', text: { type: 'mrkdwn', text: summary.slice(0, 2900) } }]);
       return;
     }
 
     const { summary, results, meta } = await answerQuery(query);
-    await reply(`PERBot results for: ${query}`, buildResultBlocks(query, summary, results, meta));
+    await reply(`PERBot results for: ${query.slice(0, 300)}`, buildResultBlocks(query, summary, results, meta));
   } catch (error) {
     logger.error('Mention handler failed.', error);
     await reply('PERBot hit an error while answering. Check Render logs and try `/indexstatus`.');

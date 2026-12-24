@@ -65,6 +65,20 @@ const GLOSSARY: Record<string, string[]> = {
   dti: ['drivetrain', 'innovation', 'inverter'],
 };
 
+/**
+ * Older docs say "motor controller" where REV12 docs say "inverter", so the old name alone ranks old
+ * seasons first. One-way (the reverse pulls old pages into "inverter" questions), and skipped when
+ * the question names an older REV.
+ */
+const MOTOR_CONTROLLER = /\b(?:motor controllers?|mocs?)\b/i;
+const INVERTER_TERMS = ['inverter', 'inverters', 'dti'];
+const INVERTER_WEIGHT = 0.6;
+
+function namesOlderRev(query: string): boolean {
+  const current = config.app.currentRev.replace(/\D/g, '');
+  return [...query.matchAll(/\brev\s?(\d{1,2}|x)\b/gi)].some((m) => m[1] !== current);
+}
+
 /** Glossary keys that are also ordinary words; only expanded when typed in capitals ("AIR", "CAN"). */
 const UPPERCASE_ONLY = new Set(['can', 'air', 'airs', 'di', 'ts', 'tc', 'tv', 'dash', 'ses']);
 
@@ -125,7 +139,7 @@ function passesFilters(parsed: ParsedQuery, page: PageRecord): boolean {
   return true;
 }
 
-function expandTerms(query: string): Array<{ term: string; weight: number }> {
+export function expandTerms(query: string): Array<{ term: string; weight: number }> {
   const typed = tokenize(query);
   const out = new Map<string, number>();
   for (const t of typed) out.set(t, 1);
@@ -140,6 +154,9 @@ function expandTerms(query: string): Array<{ term: string; weight: number }> {
     } else if (words.length > 1 && joined.includes(words.join(' ')) && !out.has(acronym)) {
       out.set(acronym, 0.8);
     }
+  }
+  if (MOTOR_CONTROLLER.test(query) && !namesOlderRev(query)) {
+    for (const w of INVERTER_TERMS) if (!out.has(w)) out.set(w, INVERTER_WEIGHT);
   }
   return [...out.entries()].map(([term, weight]) => ({ term, weight }));
 }
