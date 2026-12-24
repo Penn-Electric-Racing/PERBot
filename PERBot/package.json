@@ -33,6 +33,7 @@
     "test": "node --import tsx --test \"src/**/*.test.ts\"",
     "check": "tsc --noEmit",
     "search:eval": "tsx src/search/eval/run.ts",
+    "plan:eval": "tsx src/services/eval/plan.ts",
     "search:convert-legacy": "node --max-old-space-size=8192 scripts/convert-legacy-index.mjs"
   },
   "dependencies": {

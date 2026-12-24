@@ -1,5 +1,6 @@
 import { config, hasOpenAI } from '../config.js';
 import { getOpenAIClient, wellFormed } from '../services/llm.js';
+import { teamToday } from '../utils/dates.js';
 import { logger } from '../utils/logger.js';
 import { DATE_FIELDS, GROUP_BYS, runPurchaseQuery, type PurchasePlan, type PurchaseResult } from './query.js';
 import { loadPurchaseRecords, ORDER_STAGES, type OrderStage, type PurchaseRecord } from './records.js';
@@ -83,21 +84,21 @@ const PLAN_SCHEMA = {
   },
 };
 
-export async function planPurchaseQuery(question: string, today = new Date()): Promise<PurchasePlan> {
+export async function planPurchaseQuery(question: string, today = teamToday()): Promise<PurchasePlan> {
   const prompt = `Turn a Penn Electric Racing teammate's question about the team's purchasing database into a JSON filter plan.
-Today is ${today.toISOString().slice(0, 10)}. The current season is ${config.app.currentRev}; earlier seasons: REV11.
+Today is ${today}. The current season is ${config.app.currentRev}; earlier seasons: REV11.
 
 Each database row is one purchased item: name, part number, vendor, product link, quantity, unit cost, season, subsystem(s), payment method, order batch, point of contact (the teammate who requested it), and dates.
 Order stages, in order: "not submitted" (requested, not sent to purchasing) → "sent to purchasing" (exported, order not confirmed) → "ordered" (purchasing confirmed by email) → "ready for pickup" → "arrived".
 
 Fields (use [] / null / false for anything the question doesn't need):
-- terms: item searches, e.g. ["busbar"], ["AIR", "contactor"], ["M6 bolt"], or a part number like ["LTC6811"]. Short — the item's key words only, no filler like "order" or "parts". Give 2-3 alternative spellings/synonyms as separate terms when useful (["AIR", "contactor"], ["heat shrink", "heatshrink"]).
+- terms: item searches, e.g. ["busbar"], ["AIR", "contactor"], ["M6 bolt"], or a part number like ["LTC6811"]. Short — the item's key words only, no filler like "order" or "parts". Terms are alternatives (a row matching any one is kept), so each must identify the item by itself: "flow sensor for cooling" → ["flow sensor"], never a separate "cooling". Give 2-3 alternative spellings/synonyms as separate terms when useful (["AIR", "contactor"], ["heat shrink", "heatshrink"]).
 - vendors: e.g. ["DigiKey"], ["McMaster"], ["Mouser"].
 - subsystems: any of ${JSON.stringify(SUBSYSTEMS)}.
 - seasons: e.g. ["REV11"]. Leave empty unless the question names a season or car; set "allSeasons": true for all-time/history questions.
 - stages: any of ${JSON.stringify(ORDER_STAGES)} — only when the question filters by status (e.g. "what hasn't arrived yet" → ["not submitted","sent to purchasing","ordered","ready for pickup"]; "what's ready for pickup" → ["ready for pickup"]). Do NOT set stages for "has X been ordered/arrived?" — the answer needs to see X whatever its stage.
 - paymentMethods: any of ${JSON.stringify(PAYMENT_METHODS)}.
-- people: teammate names when the question asks about someone's orders ("what did Alex order").
+- people: teammate names (whoever requested or received the item) when the question asks about someone's orders ("what did Alex order").
 - orderBatch: e.g. "Order 3".
 - since / until (YYYY-MM-DD) with dateField: "submitted" (default) | "ordered" | "arrived" | "created". "this week", "last month", "since October" → concrete dates.
 - groupBy: one of ${JSON.stringify(GROUP_BYS)} for breakdowns ("spending by subsystem", "which vendors do we use most").
@@ -168,15 +169,24 @@ export interface PurchasingAnswer {
   totalCost: number;
 }
 
-export async function answerPurchasing(question: string): Promise<PurchasingAnswer> {
+export async function lookupPurchases(question: string, rowLimit = 40): Promise<PurchaseResult> {
+  const [records, plan] = await Promise.all([loadPurchaseRecords(), planPurchaseQuery(question)]);
+  return runPurchaseQuery(records, plan, { currentSeason: config.app.currentRev, rowLimit });
+}
+
+/** The lookup as text for an answer that also reads the docs; rows are numbered [P1], [P2], … */
+export function purchasesAsSource(result: PurchaseResult): string {
+  return `${describeResult(result)}\nRows:\n${result.rows.map((r, i) => rowLine(r, i + 1).replace(/^\[/, '[P')).join('\n') || '(none)'}`;
+}
+
+export async function answerPurchasing(question: string, asker?: string): Promise<PurchasingAnswer> {
   if (!hasOpenAI()) {
     return { summary: 'Purchasing lookups need `OPENAI_API_KEY` set for PERBot.', rows: [], matched: 0, totalCost: 0 };
   }
-  const [records, plan] = await Promise.all([loadPurchaseRecords(), planPurchaseQuery(question)]);
-  const result = runPurchaseQuery(records, plan, { currentSeason: config.app.currentRev, rowLimit: 40 });
+  const result = await lookupPurchases(question);
 
-  const prompt = `You are PERBot, the assistant for Penn Electric Racing (Penn's Formula SAE Electric team), in the team's Slack.
-A teammate asked about the team's purchases. Below is what the Purchasing (PEFS) Notion database returned for their question: the filter that was run, exact counts and totals computed from every matching row, and the matching rows themselves.
+  const prompt = `You are PERBot, the assistant for Penn Electric Racing (Penn's Formula SAE Electric team), in the team's Slack. Today is ${teamToday()}.
+${asker ?? 'A teammate'} asked about the team's purchases. Below is what the Purchasing (PEFS) Notion database returned for their question: the filter that was run, exact counts and totals computed from every matching row, and the matching rows themselves.
 
 Order stages: "not submitted" (requested, never sent to purchasing) → "sent to purchasing" (exported to purchasing, no order confirmation yet) → "ordered" (purchasing confirmed the order by email) → "ready for pickup" → "arrived".
 
@@ -187,6 +197,8 @@ Rules:
 - Cite rows inline like [1] or [2][3].
 - If several rows could be the item, list the likely ones briefly instead of picking one. If the matches look unrelated to what they asked, say you couldn't find it and suggest a different name or part number.
 - REV11 arrival status was never tracked consistently: for REV11 rows, "not arrived" usually just means nobody marked it. Say so when it matters.
+- "Checked off", "picked up" and "received" mean the "received by" field; if it's blank, say nobody was recorded.
+- "When will it arrive": the database has no delivery estimates. Give the stage and how long ago it was ordered, and don't guess a date.
 - For lists, use "•" bullets with name, quantity, cost and stage; show at most ~12 and say how many more there are.
 - Slack mrkdwn: *bold* for key terms, no headers, no markdown links. Stay under 2,000 characters.
 
@@ -212,16 +224,23 @@ ${result.rows.map((r, i) => rowLine(r, i + 1)).join('\n') || '(none)'}`;
 
 const slackEscape = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+/** Links to the rows an answer cited as [1] (or [P1] with prefix "P"). */
+export function citedRowLinks(summary: string, rows: PurchaseRecord[], prefix = ''): string[] {
+  const cited = [...new Set([...summary.matchAll(new RegExp(`\\[${prefix}(\\d+)\\]`, 'g'))].map((m) => Number(m[1])))]
+    .filter((n) => n >= 1 && n <= rows.length)
+    .slice(0, 10);
+  return cited.map((n) => rowLink(rows[n - 1]!, `${prefix}${n}`));
+}
+
+function rowLink(r: PurchaseRecord, ref: string): string {
+  const label = slackEscape(r.name || r.partNumber || 'row').replace(/\|/g, '/').slice(0, 80);
+  return `[${ref}] <${r.url}|${label}> · ${r.stage}`;
+}
+
 /** Answer, then links to the rows it cited (or the first few), then a one-line footer. */
 export function buildPurchasingBlocks(answer: PurchasingAnswer): any[] {
-  const cited = [...new Set([...answer.summary.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1])))]
-    .filter((n) => n >= 1 && n <= answer.rows.length)
-    .slice(0, 10);
-  const linked = (cited.length ? cited : answer.rows.slice(0, 5).map((_, i) => i + 1)).map((n) => {
-    const r = answer.rows[n - 1]!;
-    const label = slackEscape(r.name || r.partNumber || 'row').replace(/\|/g, '/').slice(0, 80);
-    return `[${n}] <${r.url}|${label}> · ${r.stage}`;
-  });
+  const cited = citedRowLinks(answer.summary, answer.rows);
+  const linked = cited.length ? cited : answer.rows.slice(0, 5).map((r, i) => rowLink(r, String(i + 1)));
 
   const blocks: any[] = [{ type: 'section', text: { type: 'mrkdwn', text: answer.summary.slice(0, 2900) } }];
   if (linked.length) blocks.push({ type: 'section', text: { type: 'mrkdwn', text: linked.join('\n').slice(0, 2900) } });

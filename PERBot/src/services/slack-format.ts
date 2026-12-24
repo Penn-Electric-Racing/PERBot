@@ -21,6 +21,8 @@ export interface ResultMeta {
   weak?: boolean;
   indexedPages?: number;
   generatedAt?: string;
+  /** Links to the purchasing rows the answer cited. */
+  purchaseLinks?: string[];
 }
 
 /** One line, no backticks (they'd end the code span), and short enough for Slack's block limit. */
@@ -39,8 +41,11 @@ export function buildResultBlocks(query: string, summary: string, results: Searc
       type: 'section',
       text: { type: 'mrkdwn', text: summary.slice(0, 2900) },
     },
-    { type: 'divider' },
   ];
+  if (meta.purchaseLinks?.length) {
+    blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `:package: ${meta.purchaseLinks.join('\n')}`.slice(0, 2900) } });
+  }
+  blocks.push({ type: 'divider' });
 
   if (results.length === 0) {
     blocks.push({

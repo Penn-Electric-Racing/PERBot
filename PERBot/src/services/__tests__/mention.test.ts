@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 process.env.SLACK_BOT_TOKEN ??= 'xoxb-test';
 process.env.NOTION_API_KEY ??= 'test';
-const { clipMiddle, needsExtraction, parseMention } = await import('../mention.js');
+const { clipMiddle, parseMention, taggedUsers } = await import('../mention.js');
 const { heuristicIntent } = await import('../llm.js');
 const { buildResultBlocks } = await import('../slack-format.js');
 
@@ -13,7 +13,6 @@ test('the request is what follows the last bot tag', () => {
   const m = parseMention(`<@${BOT}> Yes, I read your source.\n\nTesting docs next:\n\n<@${BOT}|PERBot> how does the PCM talk to the inverter?`, BOT);
   assert.equal(m.request, 'how does the PCM talk to the inverter?');
   assert.ok(m.full.startsWith('Yes, I read your source.'));
-  assert.ok(needsExtraction(m));
 });
 
 test('a trailing tag or filler falls back to the whole message', () => {
@@ -21,10 +20,12 @@ test('a trailing tag or filler falls back to the whole message', () => {
   assert.match(parseMention(`how is the PCM wired? <@${BOT}> please`, BOT).request, /PCM wired/);
 });
 
-test('short plain mentions are left alone', () => {
+test('short plain mentions are left alone, and tagged people keep their names', () => {
   const m = parseMention(`<@${BOT}> have the accumulator cells been ordered?`, BOT);
   assert.equal(m.request, 'have the accumulator cells been ordered?');
-  assert.equal(needsExtraction(m), false);
+  const names = new Map([['U1', 'Sam Lee']]);
+  assert.equal(parseMention(`<@${BOT}> who is <@U1>?`, BOT, names).request, 'who is Sam Lee?');
+  assert.deepEqual(taggedUsers(`<@${BOT}> ask <@U1|sam> and <@U1>`, BOT), ['U1']);
 });
 
 test('mentioning the thread is not asking for a thread summary', () => {
@@ -55,4 +56,24 @@ test('"motor controller" also searches "inverter", unless an older REV is named'
   assert.ok(terms('how does the PCM talk to the motor controllers?').includes('inverter'));
   assert.ok(!terms('REV11 motor controller').includes('inverter'));
   assert.ok(!terms('how does the PCM talk to the inverter?').includes('moc'));
+});
+
+test('mergeRankings lets extra searches add pages without losing the question\'s own top hit', async () => {
+  const { mergeRankings } = await import('../search.js');
+  const r = (id: string) => ({ page: { id } }) as any;
+  const merged = mergeRankings([r('a'), r('b'), r('c')], [[r('x'), r('b')]]).map((p) => p.page.id);
+  assert.ok(merged.includes('x'));
+  assert.ok(merged.indexOf('a') < merged.indexOf('x'));
+  assert.deepEqual(mergeRankings([r('a')], []).map((p) => p.page.id), ['a']);
+});
+
+test('pageDate reads undated meeting titles with the year they were made in', async () => {
+  const { pageDate } = await import('../search.js');
+  const page = (title: string, createdTime: string, docDate: string | null = null, inferredDocType = 'general') =>
+    ({ title, createdTime, docDate, inferredDocType }) as any;
+  assert.equal(pageDate(page('12/5 Operations Meeting', '2026-12-04T10:00:00Z')), '2026-12-05');
+  assert.equal(pageDate(page('1/3 Operations Meeting', '2026-12-30T10:00:00Z')), '2027-01-03');
+  assert.equal(pageDate(page('Operations Meeting', '2026-12-20T10:00:00Z')), '2026-12-20');
+  assert.equal(pageDate(page('REV12 Updates - 12/16/2026', '2026-12-10T10:00:00Z', '2026-12-16')), '2026-12-16');
+  assert.equal(pageDate(page('REV12 PCM Documentation', '2026-08-10T10:00:00Z')), null);
 });
