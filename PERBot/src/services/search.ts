@@ -1,8 +1,9 @@
 import { config } from '../config.js';
-import type { ChunkRecord, PageRecord, ParsedQuery, SearchResponse, SearchResult } from '../types.js';
+import type { ChunkRecord, PageRecord, ParsedQuery, SearchResponse, SearchResult, SourceKind } from '../types.js';
 import { bm25Query } from '../utils/bm25.js';
 import { reciprocalRankFusion } from '../utils/rrf.js';
 import { contentTerms, excerptAroundMatch, tokenize } from '../utils/text.js';
+import { safePageText } from '../utils/redact.js';
 import { addDays } from '../utils/dates.js';
 import type { LoadedIndex } from './index-store.js';
 import { embedTexts, rerankResults } from './llm.js';
@@ -113,7 +114,7 @@ export function parseQuery(input: string): ParsedQuery {
     }
     if (key === 'source' || key === 'in') {
       const v = value.toLowerCase();
-      if (v === 'notion' || v === 'drive') {
+      if (v === 'notion' || v === 'drive' || v === 'slack' || v === 'code') {
         filters.source = v;
         continue;
       }
@@ -347,14 +348,17 @@ export interface SearchOptions extends DateWindow {
   topK?: number;
   /** The same question in other words (from the planner). */
   searches?: string[];
+  /** Search only this source (the private index holds both Slack and code). */
+  source?: SourceKind;
 }
 
 export async function searchIndex(loaded: LoadedIndex, rawQuery: string, opts: SearchOptions = {}): Promise<SearchResponse> {
-  const parsed = parseQuery(rawQuery);
+  const within = (p: ParsedQuery): ParsedQuery => (opts.source ? { ...p, filters: { source: opts.source } } : p);
+  const parsed = within(parseQuery(rawQuery));
   const queryText = parsed.cleaned || parsed.raw;
   const topK = opts.topK ?? config.app.topKResults;
 
-  const extras = (opts.searches ?? []).map(parseQuery).filter((p) => p.cleaned);
+  const extras = (opts.searches ?? []).map((s) => within(parseQuery(s))).filter((p) => p.cleaned);
   const vectors = await embedTexts([queryText, ...extras.map((p) => p.cleaned)]);
   if (!vectors[0]) throw new Error('Embedding returned empty result for query.');
   const all = [parsed, ...extras];
@@ -411,7 +415,7 @@ export async function searchIndex(loaded: LoadedIndex, rawQuery: string, opts: S
       score: r.score,
       lexicalScore: r.lexicalScore,
       semanticScore: r.semanticScore,
-      excerpt: excerptAroundMatch(r.chunk.text, queryText),
+      excerpt: excerptAroundMatch(safePageText(r.page.title, r.chunk.text), queryText),
     })),
   };
 }
@@ -450,7 +454,7 @@ export function contextForResult(loaded: LoadedIndex, result: SearchResult, maxC
     const idx = idxs[ordered[i]!];
     parts.push(idx === undefined ? result.chunk.text : loaded.index.chunks[idx]!.text);
   }
-  const joined = parts.join('\n\n');
+  const joined = safePageText(result.page.title, parts.join('\n\n'));
   return joined.length > maxChars ? `${joined.slice(0, maxChars)}…` : joined;
 }
 

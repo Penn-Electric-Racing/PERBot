@@ -14,20 +14,22 @@ import {
   type LoadedIndex,
 } from './services/index-store.js';
 import { downloadIndexFromRelease, fetchIndexStamp } from './services/index-downloader.js';
-import { contextForResult, pageDate, searchIndex } from './services/search.js';
-import { answerPurchasing, buildPurchasingBlocks, citedRowLinks, lookupPurchases, purchasesAsSource } from './purchasing/answer.js';
-import { answerFromSources, chatReply, seriousReply, summarizeThread, type ThreadMessage } from './services/llm.js';
+import { answerLookup, imageContent, type Answer, type ImageInput } from './services/answerer.js';
+import { startPrivateIndex, privateIndex } from './services/privateIndex.js';
+import { onBudgetChange, usageSummary } from './services/usage.js';
+import { answerPurchasing, buildPurchasingBlocks } from './purchasing/answer.js';
+import { chatReply, seriousReply, summarizeThread, type ThreadMessage } from './services/llm.js';
 import { parseMention, taggedUsers } from './services/mention.js';
 import { planMention, type MentionPlan } from './services/plan.js';
-import { teamToday } from './utils/dates.js';
 import { botTurnAllowed } from './utils/botLoop.js';
-import { buildResultBlocks, type ResultMeta } from './services/slack-format.js';
+import { buildAnswerBlocks } from './services/slack-format.js';
 import { registerNotifyActions } from './notify/actions.js';
 import { registerOpsTaskActions } from './opsTasks/actions.js';
 import { assignFromMention, registerAssignCommand, registerAssignShortcut } from './opsTasks/assign.js';
 import { registerSponsorActions } from './sponsorship/actions.js';
 import { registerSponsorCommands } from './sponsorship/slack.js';
 import { registerBenbuysCommand } from './benbuys/slack.js';
+import { isImage, loadImages } from './arrivals/pipeline.js';
 import { handleArrivalsMention, registerArrivals } from './arrivals/slack.js';
 import { registerRaceCommand } from './race/slack.js';
 import { registerMapCommand } from './depMap/slack.js';
@@ -154,68 +156,23 @@ async function refreshIndexIfNewer(): Promise<void> {
 // Search
 // ---------------------------------------------------------------------------------------------
 
-interface Answer {
-  summary: string;
-  results: Awaited<ReturnType<typeof searchIndex>>['results'];
-  meta: ResultMeta;
-}
-
-async function answerQuery(plan: MentionPlan, asker?: string): Promise<Answer> {
-  const { question: query, searches, since, until } = plan;
+async function answerQuery(plan: MentionPlan, opts: { asker?: string; images?: ImageInput[]; allowPrivate: boolean }): Promise<Answer> {
   const loaded = await ensureIndexLoaded();
   if (!loaded) {
     const status = await loadStatus();
-    return {
-      summary:
-        status?.state === 'indexing'
-          ? `I am still building the PER Notion index.\n${formatStatus(status)}`
-          : 'I do not have a search index loaded yet. Run `/reindex`, or check that the nightly index build succeeded.',
-      results: [],
-      meta: {},
-    };
+    const summary =
+      status?.state === 'indexing'
+        ? `I am still building the PER index.\n${formatStatus(status)}`
+        : 'I do not have a search index loaded yet. Run `/reindex`, or check that the nightly index build succeeded.';
+    return { summary, cited: [], closest: [], purchaseLinks: [], model: 'none' };
   }
+  return answerLookup(loaded, { plan, ...opts });
+}
 
-  const [{ results, weak }, purchases] = await Promise.all([
-    searchIndex(loaded, query, {
-      topK: Math.max(config.app.topKResults, config.app.maxResultsToSummarize),
-      searches,
-      since,
-      until,
-    }),
-    plan.sources.includes('purchasing')
-      ? lookupPurchases(query, 20).catch((err) => {
-          logger.warn('Purchasing lookup failed; answering from the docs only.', err);
-          return null;
-        })
-      : null,
-  ]);
-  const sources = results.slice(0, config.app.maxResultsToSummarize).map((r, i) => ({
-    n: i + 1,
-    title: r.page.title,
-    pathText: r.page.pathText,
-    url: r.page.url,
-    isHistorical: r.page.isHistorical,
-    revNumber: r.page.revNumber,
-    date: pageDate(r.page),
-    text: contextForResult(loaded, r, i === 0 ? config.answers.topSourceChars : config.answers.otherSourceChars),
-  }));
-  const summary = await answerFromSources(query, sources, weak, {
-    today: teamToday(),
-    asker,
-    since,
-    until,
-    purchases: purchases?.matched ? purchasesAsSource(purchases) : undefined,
-  });
-  return {
-    summary,
-    results,
-    meta: {
-      weak,
-      indexedPages: loaded.index.pages.length,
-      generatedAt: loaded.index.generatedAt,
-      purchaseLinks: purchases ? citedRowLinks(summary, purchases.rows, 'P') : [],
-    },
-  };
+/** Shown under an answer only when the question was reworded, e.g. a follow-up filled in from the thread. */
+function reworded(asked: string, question: string): string | undefined {
+  const plain = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return plain(asked) === plain(question) ? undefined : question;
 }
 
 function startBackgroundReindex(options: { channelId?: string; threadTs?: string; triggerLabel: string }) {
@@ -288,14 +245,15 @@ app.command('/dt', async ({ ack, command, client }) => {
       ],
     });
 
-    // /dt always searches the docs; the plan only adds better searches and dates.
+    // /dt always searches; the plan picks where besides the docs, and adds better searches and dates.
     const plan = await planMention({ mention: { full: query, request: query }, inThread: false });
-    const { summary, results, meta } = await answerQuery({ ...plan, sources: ['docs'] });
+    const sources = [...new Set(['docs' as const, ...plan.sources])];
+    const answer = await answerQuery({ ...plan, kind: 'lookup', sources }, { allowPrivate: await isTeamOnly(client, command.channel_id) });
     await client.chat.postMessage({
       channel: command.channel_id,
       thread_ts: parent.ts,
-      text: `PERBot results for: ${query}`,
-      blocks: buildResultBlocks(query, summary, results, meta),
+      text: answer.summary.slice(0, 2900),
+      blocks: buildAnswerBlocks(answer, reworded(query, plan.question)),
       unfurl_links: false,
       unfurl_media: false,
     });
@@ -399,7 +357,14 @@ app.command('/reindex', async ({ ack, command, client }) => {
 app.command('/indexstatus', async ({ ack, command, client }) => {
   await ack();
   const status = await loadStatus();
-  await client.chat.postEphemeral({ channel: command.channel_id, user: command.user_id, text: formatStatus(status) });
+  const extra = privateIndex()?.index;
+  const count = (kind: string) => extra?.pages.filter((p) => p.source === kind).length ?? 0;
+  const text = [
+    formatStatus(status),
+    `*Slack and code:* ${extra ? `${count('slack')} conversations, ${count('code')} files, generated ${extra.generatedAt}` : 'not indexed'}`,
+    await usageSummary(),
+  ].join('\n');
+  await client.chat.postEphemeral({ channel: command.channel_id, user: command.user_id, text });
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -426,17 +391,46 @@ async function namesFor(client: any, ids: string[]): Promise<Map<string, string>
   return new Map(await Promise.all(ids.map(async (id) => [id, await displayName(client, id)] as const)));
 }
 
-async function fetchThread(client: any, channel: string, threadTs: string, botUserId?: string, beforeTs?: string): Promise<ThreadMessage[]> {
+async function fetchThread(client: any, channel: string, threadTs: string, botUserId?: string, beforeTs?: string): Promise<Array<ThreadMessage & { files: any[] }>> {
   const res = await client.conversations.replies({ channel, ts: threadTs, limit: 200 });
-  const messages: ThreadMessage[] = [];
+  const messages: Array<ThreadMessage & { files: any[] }> = [];
   for (const m of res.messages ?? []) {
-    if (!m.text || m.ts === beforeTs) continue;
+    const files = (m.files ?? []).filter(isImage);
+    if ((!m.text && !files.length) || m.ts === beforeTs) continue;
     const isSelf = Boolean(botUserId && m.user === botUserId);
     const name = isSelf ? 'PERBot' : m.user ? await displayName(client, m.user) : m.username || 'someone';
-    const names = await namesFor(client, taggedUsers(m.text));
-    messages.push({ name, text: m.text.replace(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g, (_: string, id: string) => `@${names.get(id) ?? id}`), isSelf });
+    const text = `${m.text ?? ''}${files.length ? ' [sent an image]' : ''}`;
+    const names = await namesFor(client, taggedUsers(text));
+    messages.push({ name, text: text.replace(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g, (_: string, id: string) => `@${names.get(id) ?? id}`), isSelf, files });
   }
   return messages;
+}
+
+/** Slack history and code stay out of channels shared with another organization. Unsure counts as shared. */
+async function isTeamOnly(client: any, channel: string): Promise<boolean> {
+  try {
+    const { channel: c } = await client.conversations.info({ channel });
+    return !c.is_ext_shared && !c.is_pending_ext_shared;
+  } catch (err) {
+    logger.warn('Could not check whether this channel is shared externally; leaving out Slack and code.', err);
+    return false;
+  }
+}
+
+/** "what is this?" in a thread is about the image someone posted above. */
+const POINTS_AT_IMAGE = /\b(?:this|that|these|those|it|image|photo|pic|pics|picture|screenshot|plot|graph|drawing|schematic|above)\b/i;
+
+async function imagesFor(client: any, event: any, thread: Array<{ files: any[] }>, request: string): Promise<{ images: ImageInput[]; failed: boolean }> {
+  const own = (event.files ?? []).filter(isImage);
+  const files = own.length ? own : !request || POINTS_AT_IMAGE.test(request) ? [...thread].reverse().find((m) => m.files.length)?.files ?? [] : [];
+  if (!files.length) return { images: [], failed: false };
+  try {
+    const images = await loadImages(client, files.slice(0, 3));
+    return { images, failed: images.length === 0 };
+  } catch (err) {
+    logger.warn('Could not load the image.', err);
+    return { images: [], failed: own.length > 0 };
+  }
 }
 
 app.event('app_mention', async ({ event, client, context }) => {
@@ -487,7 +481,8 @@ app.event('app_mention', async ({ event, client, context }) => {
       unfurl_media: false,
     });
 
-  if (!mention.full) {
+  const hasOwnImage = ((event as any).files ?? []).some(isImage);
+  if (!mention.full && !hasOwnImage && !inThread) {
     await reply('Ask me a PER docs question after mentioning me. Example: `@PERBot what changed in REV11 chassis?`');
     return;
   }
@@ -498,12 +493,25 @@ app.event('app_mention', async ({ event, client, context }) => {
       inThread
         ? fetchThread(client, event.channel, event.thread_ts!, context.botUserId, event.ts).catch((err) => {
             logger.warn('Could not read the thread; answering without it.', err);
-            return [] as ThreadMessage[];
+            return [];
           })
-        : ([] as ThreadMessage[]),
+        : [],
     ]);
     const asker = askerName !== userId ? askerName : undefined;
-    const plan = await planMention({ mention, thread, inThread, asker });
+    const { images, failed } = await imagesFor(client, event, thread, mention.request);
+    if (failed) {
+      await reply("I couldn't open that image. Try posting it again as a PNG or JPEG.");
+      return;
+    }
+    if (!mention.full) {
+      if (!images.length && !thread.length) {
+        await reply('What would you like to know?');
+        return;
+      }
+      // Only a tag: the question is whatever was posted above, or the image itself.
+      mention.full = mention.request = images.length ? 'What is this, and what should I know about it?' : 'Answer the last open question in this thread.';
+    }
+    const plan = await planMention({ mention, thread, inThread, asker, images: imageContent(images) });
     const { question } = plan;
     logger.info(
       `Mention intent=${plan.kind}${plan.sources.length ? `:${plan.sources.join('+')}` : ''} inThread=${inThread} question="${question.slice(0, 120)}"` +
@@ -518,7 +526,7 @@ app.event('app_mention', async ({ event, client, context }) => {
     if (plan.kind === 'chat') {
       // Keep the other people in the message ("roast @sam") as names the reply can tag back.
       const people = [...tagged].map(([id, name]) => ({ id, name }));
-      await reply(await chatReply(mention.full, asker ? { id: userId!, name: asker } : undefined, people));
+      await reply(await chatReply(mention.full, asker ? { id: userId!, name: asker } : undefined, people, imageContent(images)));
       return;
     }
 
@@ -532,15 +540,19 @@ app.event('app_mention', async ({ event, client, context }) => {
       return;
     }
 
-    if (!plan.sources.includes('docs')) {
+    if (plan.sources.every((x) => x === 'purchasing') && !images.length) {
       const answer = await answerPurchasing(question, asker);
-      await reply(answer.summary.slice(0, 2900), buildPurchasingBlocks(answer));
-      return;
+      if (answer.matched > 0) {
+        await reply(answer.summary.slice(0, 2900), buildPurchasingBlocks(answer));
+        return;
+      }
+      // Not in the order database: someone may have mentioned it in a doc or a channel.
+      plan.sources = ['purchasing', 'docs', 'slack'];
     }
 
-    const { summary, results, meta } = await answerQuery(plan, asker);
+    const answer = await answerQuery(plan, { asker, images, allowPrivate: await isTeamOnly(client, event.channel) });
     // The text is what notifications show and what a follow-up in this thread reads back.
-    await reply(summary.slice(0, 2900), buildResultBlocks(question, summary, results, meta));
+    await reply(answer.summary.slice(0, 2900), buildAnswerBlocks(answer, reworded(mention.request, question)));
   } catch (error) {
     logger.error('Mention handler failed.', error);
     await reply('Something broke while I was answering that. Try again in a minute; if it keeps happening, tell a PERBot maintainer.');
@@ -566,7 +578,15 @@ async function main(): Promise<void> {
   logger.info('⚡️ PERBot is running in Slack Socket Mode.');
   logger.info(`Index path: ${config.app.indexPath}`);
 
+  onBudgetChange((mode, l) => {
+    if (mode === 'full' || !config.notify.maintainerSlackId) return;
+    const text = `PERBot switched to cheaper OpenAI models (${mode}): $${l.dayUsd.toFixed(2)} spent today, $${l.monthUsd.toFixed(2)} this month. It still answers questions.`;
+    app.client.chat.postMessage({ channel: config.notify.maintainerSlackId, text }).catch((err) => logger.warn('Could not send the budget notice.', err));
+  });
+
   const loaded = await ensureIndexLoaded();
+  // After the docs index, so the two don't peak in memory together.
+  await startPrivateIndex();
 
   if (!loaded && config.app.autoBootstrapOnMissingIndex) {
     const status = await loadStatus();

@@ -38,7 +38,7 @@ export type InferredDocType =
   | 'unknown';
 
 /** Where a document came from. Drive lands in Phase 5; the index format already carries it. */
-export type SourceKind = 'notion' | 'drive';
+export type SourceKind = 'notion' | 'drive' | 'slack' | 'code';
 
 /** `doc` = a written page. `record` = a database row indexed as title + property values. */
 export type DocKind = 'doc' | 'record';
@@ -50,7 +50,7 @@ export interface ParsedQuery {
     season?: string;
     subsystem?: string;
     historical?: boolean;
-    source?: 'notion' | 'drive';
+    source?: SourceKind;
   };
 }
 
