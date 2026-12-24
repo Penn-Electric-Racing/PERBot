@@ -237,6 +237,8 @@ export const config = {
   github: {
     token: process.env.GITHUB_TOKEN?.trim() || '',
     repo: optionalString('GITHUB_REPO', 'Penn-Electric-Racing/PERBot'),
+    // Shared by the nightly build (Actions secret) and the bot (.env).
+    indexEncryptionKey: process.env.INDEX_ENCRYPTION_KEY?.trim() || '',
     indexReleaseTag: optionalString('GITHUB_INDEX_RELEASE_TAG', 'notion-index-latest'),
   },
   app: {
