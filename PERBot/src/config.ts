@@ -110,7 +110,7 @@ export const config = {
     // Slack + code search (privateIndexer.ts). Both lists empty = off. Public channels only.
     slackChannels: optionalList('SLACK_SEARCH_CHANNELS'),
     slackDays: optionalNumber('SLACK_SEARCH_DAYS', 730),
-    // "owner/repo", comma-separated. Private ones need a read-only token that covers them.
+    // "owner/repo" or "owner/repo@branch", comma-separated. Private ones need a read-only token that covers them.
     codeRepos: optionalList('CODE_SEARCH_REPOS'),
     codeToken: process.env.GITHUB_CODE_TOKEN?.trim() || '',
     refreshHours: optionalNumber('PRIVATE_INDEX_REFRESH_HOURS', 6),

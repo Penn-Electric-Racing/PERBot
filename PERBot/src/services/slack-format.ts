@@ -5,7 +5,7 @@ import { pageDate } from './search.js';
 function sourceLine({ n, result }: CitedSource): string {
   const { page, chunk } = result;
   const parent = page.path.slice(0, -1).at(-1) ?? '';
-  const where = page.source === 'code' ? [parent, chunk.heading?.replace(/L/g, '')] : page.source === 'slack' ? [] : [parent, page.revNumber ? `REV${page.revNumber}` : ''];
+  const where = page.source === 'code' ? [page.path[1], parent, chunk.heading?.replace(/L/g, '')] : page.source === 'slack' ? [] : [parent, page.revNumber ? `REV${page.revNumber}` : ''];
   const icon = page.source === 'slack' ? ':speech_balloon:' : page.source === 'code' ? ':computer:' : page.source === 'drive' ? ':open_file_folder:' : ':page_facing_up:';
   const date = page.source === 'notion' || page.source === 'drive' ? pageDate(page) : null;
   const meta = [...where, date, page.isHistorical ? 'older season' : ''].filter(Boolean).join(', ');

@@ -49,7 +49,14 @@ export function chunkCode(source: string): CodeChunk[] {
   return chunks;
 }
 
-async function repoDocuments(repo: string, token: string, maxChunks: number): Promise<CodeDocument[]> {
+/** "owner/repo", or "owner/repo@branch" when the team works on a branch other than the default. */
+export function parseRepo(spec: string): { repo: string; branch?: string } {
+  const [repo, branch] = spec.split('@') as [string, string?];
+  return { repo, branch: branch || undefined };
+}
+
+async function repoDocuments(spec: string, token: string, maxChunks: number): Promise<CodeDocument[]> {
+  const { repo, branch: wanted } = parseRepo(spec);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'perbot-code-'));
   try {
     // The token goes in through the environment: arguments show up in the process list.
@@ -65,7 +72,7 @@ async function repoDocuments(repo: string, token: string, maxChunks: number): Pr
         : {}),
     };
     const git = (args: string[]) => run('git', args, { env, maxBuffer: 32_000_000, timeout: 5 * 60_000 });
-    await git(['clone', '-q', '--depth', '1', '--single-branch', `https://github.com/${repo}.git`, dir]);
+    await git(['clone', '-q', '--depth', '1', '--single-branch', ...(wanted ? ['--branch', wanted] : []), `https://github.com/${repo}.git`, dir]);
     const { stdout: head } = await git(['-C', dir, 'log', '-1', '--format=%H %cI']);
     const [sha, committed] = head.trim().split(' ') as [string, string];
     const { stdout: branch } = await git(['-C', dir, 'rev-parse', '--abbrev-ref', 'HEAD']);
@@ -85,14 +92,14 @@ async function repoDocuments(repo: string, token: string, maxChunks: number): Pr
         kind: 'doc',
         title: file,
         url: `https://github.com/${repo}/blob/${branch.trim()}/${file.split('/').map(encodeURIComponent).join('/')}`,
-        ancestors: ['Code', name],
+        ancestors: ['Code', name, branch.trim()],
         cleanText: source,
         createdTime: committed,
         lastEditedTime: committed,
         chunks: chunkCode(source).slice(0, maxChunks),
       });
     }
-    logger.info(`Code: ${name}@${sha.slice(0, 7)}: ${docs.length} files.`);
+    logger.info(`Code: ${name} ${branch.trim()}@${sha.slice(0, 7)}: ${docs.length} files.`);
     return docs;
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
@@ -108,7 +115,7 @@ export async function fetchCodeDocuments(repos: string[], token: string): Promis
     } catch (err) {
       // git's error text repeats the command, never the token (it is only in the environment).
       logger.warn(`Code: could not read ${repo}; does GITHUB_CODE_TOKEN cover it? ${String((err as Error).message).split('\n').at(-2) ?? ''}`);
-      failed.push(repo.split('/')[1]!);
+      failed.push(parseRepo(repo).repo.split('/')[1]!);
     }
   }
   return { docs, failed };

@@ -87,7 +87,7 @@ OPENAI_API_KEY=sk-your-real-openai-api-key
 ### OpenAI-related `.env` values
 ```env
 OPENAI_API_KEY=sk-your-real-openai-api-key
-OPENAI_ANSWER_MODEL=gpt-6.1-terra
+OPENAI_ANSWER_MODEL=gpt-6.2-sol
 OPENAI_RESPONSE_MODEL=gpt-5.4-mini
 OPENAI_EMBEDDING_MODEL=text-embedding-3-small
 ```
@@ -204,6 +204,41 @@ arrival status, spending totals and breakdowns:
 ```
 A small model turns the question into a filter. The code then does the matching, counting and
 summing, and the answer model writes the reply from those rows only.
+
+### Slack and code search
+
+Besides Notion and Drive, PERBot can search public Slack channels and the team's GitHub code:
+
+```env
+SLACK_SEARCH_CHANNELS=ele_daq,mechanical        # public channels PERBot is a member of
+CODE_SEARCH_REPOS=owner/repo,owner/firmware@dev # add @branch when work happens off the default branch
+GITHUB_CODE_TOKEN=                              # read-only (Contents: read), only for private repos
+PRIVATE_INDEX_REFRESH_HOURS=6
+```
+
+The bot builds this index itself (`npm run index:private` runs it by hand) and keeps it in
+`data/private/` on its own disk. It is never uploaded to a release or built in Actions, because this repo
+is public. DMs, private channels and channels shared with another organization are never read, and answers
+in a channel shared with another organization don't use Slack or code. Deleted messages drop out at the
+next refresh. Passwords and tokens are hidden from the model and from answers (`src/utils/redact.ts`).
+
+### Answers and spending
+
+The question is planned first (`src/services/plan.ts`), then `src/services/answerer.ts` searches and lets
+the answer model look further for up to `ANSWER_MAX_LOOKUP_ROUNDS` (3) rounds. Images on the message, or
+earlier in the thread when the question points at one, go to both steps.
+
+| Setting | Default | Used for |
+|---|---|---|
+| `OPENAI_ANSWER_MODEL` | `gpt-6.2-sol` | answers |
+| `OPENAI_SAVING_MODEL` | `gpt-6.1-terra` | jokes, and answers past the daily cap or 70% of the monthly one |
+| `SMALL_MODEL`, `RERANK_MODEL` | `gpt-6-luna` | planning and ranking, and answers past the monthly cap |
+| `OPENAI_DAILY_BUDGET_USD` | `2` | |
+| `OPENAI_MONTHLY_BUDGET_USD` | `20` | |
+
+PERBot keeps answering past a cap, on the cheaper model, and messages the maintainer when it switches.
+`/reindex-status` shows the spend. These caps cover questions only, not package photos or indexing, so set
+a hard limit in the OpenAI dashboard as well. When adding a model, add its price to `src/services/usage.ts`.
 
 ### Filter examples
 ```text

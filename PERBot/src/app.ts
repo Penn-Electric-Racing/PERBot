@@ -222,7 +222,7 @@ function startBackgroundReindex(options: { channelId?: string; threadTs?: string
   return true;
 }
 
-app.command('/dt', async ({ ack, command, client, body }) => {
+app.command('/dt', async ({ ack, command, client }) => {
   const query = command.text.trim();
 
   if (!query) {
@@ -248,7 +248,7 @@ app.command('/dt', async ({ ack, command, client, body }) => {
     // /dt always searches; the plan picks where besides the docs, and adds better searches and dates.
     const plan = await planMention({ mention: { full: query, request: query }, inThread: false });
     const sources = [...new Set(['docs' as const, ...plan.sources])];
-    const answer = await answerQuery({ ...plan, kind: 'lookup', sources }, { allowPrivate: !(body as any).is_ext_shared_channel });
+    const answer = await answerQuery({ ...plan, kind: 'lookup', sources }, { allowPrivate: await isTeamOnly(client, command.channel_id) });
     await client.chat.postMessage({
       channel: command.channel_id,
       thread_ts: parent.ts,
@@ -406,6 +406,17 @@ async function fetchThread(client: any, channel: string, threadTs: string, botUs
   return messages;
 }
 
+/** Slack history and code stay out of channels shared with another organization. Unsure counts as shared. */
+async function isTeamOnly(client: any, channel: string): Promise<boolean> {
+  try {
+    const { channel: c } = await client.conversations.info({ channel });
+    return !c.is_ext_shared && !c.is_pending_ext_shared;
+  } catch (err) {
+    logger.warn('Could not check whether this channel is shared externally; leaving out Slack and code.', err);
+    return false;
+  }
+}
+
 /** "what is this?" in a thread is about the image someone posted above. */
 const POINTS_AT_IMAGE = /\b(?:this|that|these|those|it|image|photo|pic|pics|picture|screenshot|plot|graph|drawing|schematic|above)\b/i;
 
@@ -422,7 +433,7 @@ async function imagesFor(client: any, event: any, thread: Array<{ files: any[] }
   }
 }
 
-app.event('app_mention', async ({ event, client, context, body }) => {
+app.event('app_mention', async ({ event, client, context }) => {
   const rawText = 'text' in event ? event.text : '';
   const threadTs = event.thread_ts || event.ts;
   const inThread = Boolean(event.thread_ts);
@@ -539,7 +550,7 @@ app.event('app_mention', async ({ event, client, context, body }) => {
       plan.sources = ['purchasing', 'docs', 'slack'];
     }
 
-    const answer = await answerQuery(plan, { asker, images, allowPrivate: !(body as any)?.is_ext_shared_channel });
+    const answer = await answerQuery(plan, { asker, images, allowPrivate: await isTeamOnly(client, event.channel) });
     // The text is what notifications show and what a follow-up in this thread reads back.
     await reply(answer.summary.slice(0, 2900), buildAnswerBlocks(answer, reworded(mention.request, question)));
   } catch (error) {
