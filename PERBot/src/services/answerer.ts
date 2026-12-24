@@ -137,7 +137,8 @@ function tools(places: SearchPlace[]): OpenAI.Responses.FunctionTool[] {
   return [
     fn('search', 'Search the team\'s knowledge again with different words or in a different place.', {
       place: { type: 'string', enum: places },
-      query: { type: 'string', description: 'Short and specific: names, part numbers, identifiers.' },
+      query: { type: 'string', description: 'Short and specific: names, part numbers, identifiers. Plain words only; operators like in:, after: or quotes do nothing.' },
+      since: { type: 'string', description: 'YYYY-MM-DD to only see newer docs or messages, or an empty string. Not for code.' },
     }),
     fn('read_more', 'Read more of a source already shown, when the excerpt cuts off before the answer.', {
       source: { type: 'integer', description: 'The source number, e.g. 3 for [3].' },
@@ -235,7 +236,8 @@ async function runTool(sources: Sources, places: SearchPlace[], call: OpenAI.Res
     logger.info(`Lookup ${call.name} ${call.arguments.slice(0, 160)}`);
     if (call.name === 'search') {
       const place = places.find((p) => p === args.place) ?? 'docs';
-      return await sources.search(place, String(args.query ?? '').slice(0, 300), { topK: 5, topChars: 3500, otherChars: 2000 });
+      const since = place !== 'code' && /^\d{4}-\d{2}-\d{2}$/.test(String(args.since)) ? String(args.since) : undefined;
+      return await sources.search(place, String(args.query ?? '').slice(0, 300), { since, topK: 5, topChars: 3500, otherChars: 2000 });
     }
     if (call.name === 'read_more') return sources.read(Number(args.source), String(args.find ?? '').slice(0, 100));
     if (call.name === 'purchases') return await sources.purchases(String(args.question ?? '').slice(0, 600));
