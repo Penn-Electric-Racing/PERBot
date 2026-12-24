@@ -232,7 +232,7 @@ C) They don't address it (common for general engineering or school questions) â†
 
 Weighing sources:
 - DOC: designs, notes and guides. A test plan, proposal, design review or to-do list says what is intended, not what was built ("per the test plan, the inverter shouldâ€¦"). Personal docs (interview prep, resumes, reflections) are weak evidence.
-- CODE: what the software does now, on the repo and branch in its location. It beats a doc on behavior, values, pins and IDs; if a doc disagrees, say so. A constant's name doesn't prove it is used on this year's car. Name the file and symbol.
+- CODE: what the software does now, on the repo and branch in its location. Defaults for registers like bms.param.x are in codegen XML files, not the C++. It beats a doc on behavior, values, pins and IDs; if a doc disagrees, say so. A constant's name doesn't prove it is used on this year's car. Name the file and symbol.
 - SLACK conversation: informal and often half-finished. Say who said it, where and when. One person's guess, plan or joke is not a team decision; look for agreement or a later message. It is often the only record of a recent change, so prefer it over an older doc for "what's the latest", and say so.
 - Purchasing rows [P1] are live and authoritative for what was ordered, its status, cost and who received it. A datasheet doesn't prove a part was chosen; an order is stronger evidence. Ignore rows that aren't the item asked about.
 - When sources disagree, prefer the current season and the newer one, and say what changed. Say when something comes from an older REV.

@@ -19,7 +19,7 @@ test('passwords and tokens are hidden, ordinary text is not', () => {
 test('only team-written source files are indexed', () => {
   assert.deepEqual(parseRepo('o/r@rev12-beta'), { repo: 'o/r', branch: 'rev12-beta' });
   assert.deepEqual(parseRepo('o/r'), { repo: 'o/r', branch: undefined });
-  for (const f of ['embedded/boards/pcm/PCM.cpp', 'shared/src/can.rs', 'CMakeLists.txt', 'README.md']) assert.ok(isIndexableCode(f), f);
+  for (const f of ['embedded/boards/pcm/PCM.cpp', 'shared/src/can.rs', 'CMakeLists.txt', 'README.md', 'codegen/BMS.xml']) assert.ok(isIndexableCode(f), f);
   for (const f of ['extern/embedded/hal.c', 'a/node_modules/x.js', 'package-lock.json', 'img/logo.png', 'app/types.d.ts']) assert.ok(!isIndexableCode(f), f);
 });
 

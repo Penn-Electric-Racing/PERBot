@@ -237,7 +237,7 @@ earlier in the thread when the question points at one, go to both steps.
 | `OPENAI_MONTHLY_BUDGET_USD` | `20` | |
 
 PERBot keeps answering past a cap, on the cheaper model, and messages the maintainer when it switches.
-`/reindex-status` shows the spend. These caps cover questions only, not package photos or indexing, so set
+`/indexstatus` shows the spend. These caps cover questions only, not package photos or indexing, so set
 a hard limit in the OpenAI dashboard as well. When adding a model, add its price to `src/services/usage.ts`.
 
 ### Filter examples

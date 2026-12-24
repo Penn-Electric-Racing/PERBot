@@ -19,7 +19,7 @@ export interface CodeDocument extends SourceDocument {
 }
 
 const CODE_FILE =
-  /(?:\.(?:c|h|cc|cpp|hpp|rs|py|ts|tsx|js|jsx|mjs|sql|sh|toml|ya?ml|md|rst|cmake|service)|(?:^|\/)(?:CMakeLists\.txt|Dockerfile))$/i;
+  /(?:\.(?:c|h|cc|cpp|hpp|rs|py|ts|tsx|js|jsx|mjs|sql|sh|toml|ya?ml|xml|md|rst|cmake|service)|(?:^|\/)(?:CMakeLists\.txt|Dockerfile))$/i;
 const SKIP_PATH =
   /(?:^|\/)(?:extern|external|third[_-]?party|vendor|node_modules|dist|build|target|generated|\.git|\.venv|eigen|tracks|fixtures)\/|(?:package-lock\.json|pnpm-lock\.yaml|uv\.lock|\.min\.js|\.d\.ts)$/i;
 const MAX_FILE_BYTES = 150_000;
