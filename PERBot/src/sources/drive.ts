@@ -1,6 +1,7 @@
 import mammoth from 'mammoth';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { config } from '../config.js';
+import { isRulebook } from '../utils/rulebooks.js';
 import { logger } from '../utils/logger.js';
 import type { BuildCache } from '../types.js';
 import type { ServiceAccountAuth } from './googleAuth.js';
@@ -68,12 +69,6 @@ export interface DriveFile {
 }
 
 export type FileRoute = { type: 'export'; mime: string } | { type: 'download'; parser: 'pdf' | 'docx' | 'text' } | { type: 'skip'; reason: string };
-
-/** The official rulebook, not our notes about it: worth indexing to the last page. */
-export function isRulebook(title: string): boolean {
-  const t = title.replace(/[_-]+/g, ' ');
-  return /\b(?:fsae|formula sae|fsg|formula student)\b.*\brules\b/i.test(t) && !/\b(?:review|breakdown|notes?|check|summary|award|cost)\b/i.test(t);
-}
 
 const CURRENT_DAYS = 270;
 
