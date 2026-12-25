@@ -199,6 +199,20 @@ Messages suggesting someone is hurt or in danger get a plain reply with emergenc
 Other bots get at most 6 replies per thread in 10 minutes. After changing the planner prompt, run
 `npm run plan:eval`; after changing search, run `npm run search:eval`.
 
+### Files, calculations and the web
+
+Attach a PDF, Word file, CSV, spreadsheet or text file and ask about it. PERBot reads the pages that matter, runs Python for real calculations and plots, and searches the web for outside facts such as datasheets and rules. Web sources are listed separately from team records. Posting plots needs the Slack `files:write` scope. Turn these off with `ANSWER_WEB_SEARCH=off` or `ANSWER_CODE_INTERPRETER=off`; both count toward the budget.
+
+### Drafts that wait for a person
+
+- **Purchase requests:** `@PERBot order 2 packs of <link> for suspension` fills out the PEFS form from the message, past orders and the product page. Nothing is filed until someone opens the form, checks it and submits. It never picks PCard, and leaves Order Batch, Sync Key and the export fields to Ops.
+- **Tasks and pages:** `@PERBot make a task for ...`, `@PERBot turn this thread into a Notion page`.
+- **Corrections:** `@PERBot that's wrong, we switched to X`. Someone in `CORRECTION_APPROVERS` (default: the maintainer) approves it before PERBot uses it. `@PERBot corrections` lists them.
+
+### Feedback
+
+Answers have Helpful / Not right buttons. Questions, answers and votes are kept for 180 days in `data/private/answers.jsonl` on the server, without the asker's name. The maintainer can say `@PERBot answer report last 7 days` to get a summary by DM. `npm run answers:eval` re-asks corrected, liked and hand-checked questions (`data/private/eval-cases.json`) and checks the answers.
+
 ### Purchasing questions
 Mentions about the team's own orders are answered from the Purchasing (PEFS) Notion database
 (`src/purchasing/`), read live with a 3-minute cache. They cover whether something was ordered,

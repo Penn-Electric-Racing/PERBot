@@ -109,6 +109,12 @@ export const config = {
     savingModel: optionalString('OPENAI_SAVING_MODEL', 'gpt-6.1-terra'),
     ledgerPath: path.resolve(optionalString('USAGE_LEDGER_PATH', './data/usage.json')),
   },
+  actions: {
+    draftsPath: path.resolve(optionalString('ACTION_DRAFTS_PATH', './data/private/drafts.json')),
+    correctionsPath: path.resolve(optionalString('CORRECTIONS_PATH', './data/private/corrections.json')),
+    // Slack ids who can approve "that's wrong, it's actually X". Empty = the maintainer.
+    correctionApprovers: optionalList('CORRECTION_APPROVERS'),
+  },
   feedback: {
     // Questions, answers and votes. Holds what people asked, so it stays on the server.
     logPath: path.resolve(optionalString('ANSWER_LOG_PATH', './data/private/answers.jsonl')),

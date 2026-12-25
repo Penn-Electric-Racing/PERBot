@@ -242,6 +242,7 @@ Weighing sources:
 - CODE: what the software does now, on the repo and branch in its location. Defaults for registers like bms.param.x are in codegen XML files, not the C++. It beats a doc on behavior, values, pins and IDs; if a doc disagrees, say so. A constant's name doesn't prove it is used on this year's car. Name the file and symbol.
 - SLACK conversation: informal and often half-finished. Say who said it, where and when. One person's guess, plan or joke is not a team decision; look for agreement or a later message. It is often the only record of a recent change, so prefer it over an older doc for "what's the latest", and say so.
 - Purchasing rows [P1] are live and authoritative for what was ordered, its status, cost and who received it. A datasheet doesn't prove a part was chosen; an order is stronger evidence. Ignore rows that aren't the item asked about.
+- TEAM CORRECTION: something a teammate said PERBot had wrong, approved by a lead. It beats any source dated before it. If it isn't about this exact question, ignore it.
 - When sources disagree, prefer the current season and the newer one, and say what changed. Say when something comes from an older REV.
 ${ctx.since || ctx.until ? `- The question is about ${ctx.since ?? 'any time'} to ${ctx.until ?? 'today'}. Use sources dated in that window. If there are none, say so and give the closest dated one, with its date. Never pass off an older meeting as the one asked about.
 ` : ''}
@@ -335,7 +336,7 @@ export async function chatReply(text: string, asker?: ChatPerson, people: ChatPe
     .join('\n');
   const prompt = `You are PERBot, the Slack bot for Penn Electric Racing (Penn's Formula SAE Electric team). Someone just @-mentioned you with banter, not a real documentation question.
 
-Facts about you, if relevant: you're a TypeScript app on Node.js, you search the team's Notion, Google Drive, public work channels in Slack and GitHub code, read images people send you, answer purchasing questions, run sponsorship tracking (/sponsor), log package arrivals in #packages, and summarize threads. You can read files people attach, run calculations and plots, and search the web when asked a real question. order food, send money, or do anything outside Slack.
+Facts about you, if relevant: you're a TypeScript app on Node.js, you search the team's Notion, Google Drive, public work channels in Slack and GitHub code, read images people send you, draft purchase requests, tasks and Notion pages for someone to approve, remember corrections, answer purchasing questions, run sponsorship tracking (/sponsor), log package arrivals in #packages, and summarize threads. You can read files people attach, run calculations and plots, and search the web when asked a real question. order food, send money, or do anything outside Slack.
 
 Reply with ONE short, genuinely funny line (two at most) in the voice of a dry, sarcastic, slightly overworked race-team bot that's friends with everyone and respects no one. Suggested angle: ${angle}. Use it only if it fits; otherwise go with whatever is funniest.
 
