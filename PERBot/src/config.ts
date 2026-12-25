@@ -106,6 +106,11 @@ export const config = {
     savingModel: optionalString('OPENAI_SAVING_MODEL', 'gpt-6.1-terra'),
     ledgerPath: path.resolve(optionalString('USAGE_LEDGER_PATH', './data/usage.json')),
   },
+  feedback: {
+    // Questions, answers and votes. Holds what people asked, so it stays on the server.
+    logPath: path.resolve(optionalString('ANSWER_LOG_PATH', './data/private/answers.jsonl')),
+    casesPath: path.resolve(optionalString('ANSWER_CASES_PATH', './data/private/eval-cases.json')),
+  },
   private: {
     // Slack + code search (privateIndexer.ts). Both lists empty = off. Public channels only.
     slackChannels: optionalList('SLACK_SEARCH_CHANNELS'),

@@ -37,19 +37,20 @@ export class LiveReply {
     if (cut >= 40) this.queue(`${text.slice(0, Math.min(cut, 2800)).trim()} :writing_hand:`);
   }
 
-  async finish(text: string, blocks?: any[]): Promise<void> {
+  /** Returns the message's ts. */
+  async finish(text: string, blocks?: any[]): Promise<string | undefined> {
     this.done = true;
     if (this.timer) clearTimeout(this.timer);
     await this.sending;
     if (this.ts) {
       try {
         await this.io.update(this.ts, text, blocks);
-        return;
+        return this.ts;
       } catch (err) {
         logger.warn('Could not edit the progress message; posting the answer instead.', err);
       }
     }
-    await this.io.post(text, blocks);
+    return (await this.io.post(text, blocks)).ts;
   }
 
   private queue(text: string): void {
