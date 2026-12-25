@@ -47,9 +47,14 @@ const CASES: Case[] = [
   { text: 'why is the dashboard showing a BSPD fault, did anyone figure that out', kind: 'lookup', sources: ['slack'] },
   { text: 'who is dealing with the trailer right now', kind: 'lookup', sources: ['slack'] },
   { text: 'what overtemp threshold does the bms use', kind: 'lookup', sources: ['docs', 'code'] },
+  // Catch-ups
+  { text: 'catch me up on accumulator', kind: 'catchup' },
+  { text: 'what did i miss this week', kind: 'catchup' },
+  { text: "what's been going on with drivetrain since dec 10", kind: 'catchup' },
+  { text: 'did the accumulator frames get printed yet', kind: 'lookup' },
   // Dates
   { text: 'what happened at workday today', kind: 'lookup', sources: ['docs'], since: /^2026-12-0[59]$/ },
-  { text: 'what did software do last week', kind: 'lookup', sources: ['docs'], since: /^2026-1(1-(29|30)|2-0[12])$/ },
+  { text: 'what did software do last week', kind: 'catchup' },
   { text: 'what happened at the last operations meeting', kind: 'lookup', sources: ['docs'], since: /^2026-1[12]-/ },
   // General knowledge
   { text: 'explain how a buck converter works', kind: 'lookup', sources: ['docs'] },

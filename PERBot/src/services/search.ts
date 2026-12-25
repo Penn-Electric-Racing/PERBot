@@ -4,7 +4,7 @@ import { bm25Query } from '../utils/bm25.js';
 import { reciprocalRankFusion } from '../utils/rrf.js';
 import { contentTerms, excerptAroundMatch, tokenize } from '../utils/text.js';
 import { safePageText } from '../utils/redact.js';
-import { addDays } from '../utils/dates.js';
+import { addDays, teamToday } from '../utils/dates.js';
 import type { LoadedIndex } from './index-store.js';
 import { embedTexts, rerankResults } from './llm.js';
 
@@ -218,6 +218,11 @@ export interface DateWindow {
 }
 
 function inWindow(page: PageRecord, w: DateWindow): boolean {
+  if (page.source === 'slack') {
+    // A thread counts for every day it was active, not only the day it was started.
+    const [first, last] = [page.createdTime, page.lastEditedTime].map((t) => teamToday(new Date(t))) as [string, string];
+    return (!w.since || last >= w.since) && (!w.until || first <= w.until);
+  }
   const d = pageDate(page);
   return Boolean(d) && (!w.since || d! >= w.since) && (!w.until || d! <= w.until);
 }
@@ -375,7 +380,7 @@ export async function searchIndex(loaded: LoadedIndex, rawQuery: string, opts: S
       const before = rank({ since: addDays(opts.since, -28), until: opts.until });
       const have = new Set(dated.map((r) => r.page.id));
       const newest = before.filter((r) => !have.has(r.page.id)).slice(0, 10);
-      newest.sort((a, b) => pageDate(b.page)!.localeCompare(pageDate(a.page)!));
+      newest.sort((a, b) => (pageDate(b.page) ?? '').localeCompare(pageDate(a.page) ?? ''));
       dated = [...dated, ...newest.slice(0, 4)];
     }
     const ids = new Set(dated.map((r) => r.page.id));
