@@ -91,24 +91,32 @@ class Sources {
     return ['docs', ...(this.allowPrivate ? (['slack', 'code'] as const).filter((k) => hasSource(k)) : [])];
   }
 
-  async search(place: SearchPlace, query: string, opts: { searches?: string[]; since?: string; until?: string; topK: number; topChars: number; otherChars: number }): Promise<string> {
-    if (!this.places().includes(place)) return `(${place} search is not available here)`;
+  /**
+   * Looks now, numbers later: searches run side by side, and calling the results in a fixed order keeps
+   * source numbers matching the order the model reads them in.
+   */
+  async search(place: SearchPlace, query: string, opts: { searches?: string[]; since?: string; until?: string; topK: number; topChars: number; otherChars: number }): Promise<() => string> {
+    if (!this.places().includes(place)) return () => `(${place} search is not available here)`;
     const index = place === 'docs' ? this.docs : privateIndex()!;
     const { results, weak } = await searchIndex(index, query, {
       topK: opts.topK,
       searches: opts.searches,
+      // The answer model reads every hit itself. On the golden set reranking changed nothing for the better and cost 2-3 s a search.
+      rerank: false,
       since: opts.since,
       until: opts.until,
       ...(place === 'docs' ? {} : { source: place as SourceKind }),
     });
-    if (!results.length) return `(nothing found in ${place} for "${query}")`;
-    const parts = results.map((r, i) => {
-      const known = this.byPage.get(r.page.id);
-      if (known && known.result.chunk.id === r.chunk.id) return `[${known.n}] ${r.page.title} (already shown above)`;
-      const source = known ?? this.add(r, index);
-      return this.format(source, contextForResult(index, r, i === 0 ? opts.topChars : opts.otherChars));
-    });
-    return `${weak ? '(low-confidence matches)\n' : ''}${parts.join('\n\n---\n\n')}`;
+    if (!results.length) return () => `(nothing found in ${place} for "${query}")`;
+    return () => {
+      const parts = results.map((r, i) => {
+        const known = this.byPage.get(r.page.id);
+        if (known && known.result.chunk.id === r.chunk.id) return `[${known.n}] ${r.page.title} (already shown above)`;
+        const source = known ?? this.add(r, index);
+        return this.format(source, contextForResult(index, r, i === 0 ? opts.topChars : opts.otherChars));
+      });
+      return `${weak ? '(low-confidence matches)\n' : ''}${parts.join('\n\n---\n\n')}`;
+    };
   }
 
   /** Adds a page chosen without a search, for a catch-up. */
@@ -216,32 +224,34 @@ export async function answerLookup(docs: LoadedIndex, req: AnswerRequest): Promi
   const wanted = plan.sources.filter((s): s is SearchPlace => s !== 'purchasing' && places.includes(s));
   if (!wanted.length) wanted.push('docs');
 
-  const known = req.allowPrivate
-    ? await relevantCorrections(question).catch((err) => {
+  const checkingCorrections: Promise<Correction[]> = req.allowPrivate
+    ? relevantCorrections(question).catch((err) => {
         logger.warn('Could not check saved corrections.', err);
         return [];
       })
-    : [];
-  const corrected = known.length ? `## corrections\n${sources.corrections(known)}\n\n` : '';
+    : Promise.resolve([]);
   progress?.status(`Checking ${placeNames([...wanted, ...(plan.sources.includes('purchasing') ? ['purchasing' as const] : [])])}…`);
-  const first = await Promise.all([
-    ...wanted.map(async (place) => {
+  const lookups = await Promise.all([
+    ...wanted.map(async (place): Promise<() => string> => {
       const main = place === 'docs';
-      const text = await sources.search(place, question, {
+      const results = await sources.search(place, question, {
         searches: plan.searches, since, until,
-        topK: main ? config.app.maxResultsToSummarize : 5,
+        topK: main ? config.app.maxResultsToSummarize + 2 : 5,
         topChars: main ? config.answers.topSourceChars : 3500,
         otherChars: main ? config.answers.otherSourceChars : 2200,
       });
-      return `## ${place}\n${text}`;
+      return () => `## ${place}\n${results()}`;
     }),
     ...(plan.sources.includes('purchasing')
-      ? [sources.purchases(question).then((t) => `## purchasing database\n${t}`, (err) => {
+      ? [sources.purchases(question).then((t) => () => `## purchasing database\n${t}`, (err) => {
           logger.warn('Purchasing lookup failed; answering without it.', err);
-          return '## purchasing database\n(unavailable right now)';
+          return () => '## purchasing database\n(unavailable right now)';
         })]
       : []),
   ]);
+  const known = await checkingCorrections;
+  const corrected = known.length ? `## corrections\n${sources.corrections(known)}\n\n` : '';
+  const first = lookups.map((show) => show());
 
   const closest = () => sources.list.slice(0, 3);
   if (!hasOpenAI()) {
@@ -291,10 +301,8 @@ export async function answerLookup(docs: LoadedIndex, req: AnswerRequest): Promi
       if (!calls.length) break;
       input.push(...(response.output as OpenAI.Responses.ResponseInputItem[]));
       progress?.status(describeLookup(calls[0]!, sources));
-      // In order, not in parallel, so source numbers match the order the model reads them in.
-      for (const [i, call] of calls.entries()) {
-        input.push({ type: 'function_call_output', call_id: call.call_id, output: i < 4 ? wellFormed(await runTool(sources, places, files, call)) : '(too many lookups at once)' });
-      }
+      const results = await Promise.all(calls.map((call, i) => (i < 5 ? runTool(sources, places, files, call) : () => '(too many lookups at once)')));
+      for (const [i, call] of calls.entries()) input.push({ type: 'function_call_output', call_id: call.call_id, output: wellFormed(results[i]!()) });
     }
   } finally {
     await uploads?.cleanUp();
@@ -444,9 +452,9 @@ export async function answerCatchUp(docs: LoadedIndex, req: AnswerRequest): Prom
   const parts = said.map((c) => sources.include(c.page, slack!, c.text));
   const window = { since, until, searches: plan.searches };
   const [notes, elsewhere, orders] = await Promise.all([
-    sources.search('docs', topic, { ...window, topK: 6, topChars: 4000, otherChars: 3000 }),
+    sources.search('docs', topic, { ...window, topK: 6, topChars: 4000, otherChars: 3000 }).then((show) => show()),
     // A topic also comes up outside its own channels.
-    slack && channels.length ? sources.search('slack', plan.question, { ...window, topK: 6, topChars: 1800, otherChars: 1800 }) : '',
+    slack && channels.length ? sources.search('slack', plan.question, { ...window, topK: 6, topChars: 1800, otherChars: 1800 }).then((show) => show()) : '',
     channels.length
       ? sources.purchases(`${plan.question}: orders placed or received from ${since} to ${until}`).catch((err) => {
           logger.warn('Purchasing lookup failed; catching up without it.', err);
@@ -474,7 +482,7 @@ export async function answerCatchUp(docs: LoadedIndex, req: AnswerRequest): Prom
   return { ...answer, note: `${since} to ${until}${asOf ? `, Slack as of ${asOf}` : ''}` };
 }
 
-async function runTool(sources: Sources, places: SearchPlace[], files: Attachment[], call: OpenAI.Responses.ResponseFunctionToolCall): Promise<string> {
+async function runTool(sources: Sources, places: SearchPlace[], files: Attachment[], call: OpenAI.Responses.ResponseFunctionToolCall): Promise<() => string> {
   try {
     const args = JSON.parse(call.arguments) as Record<string, unknown>;
     logger.info(`Lookup ${call.name} ${call.arguments.slice(0, 160)}`);
@@ -483,12 +491,15 @@ async function runTool(sources: Sources, places: SearchPlace[], files: Attachmen
       const since = place !== 'code' && /^\d{4}-\d{2}-\d{2}$/.test(String(args.since)) ? String(args.since) : undefined;
       return await sources.search(place, String(args.query ?? '').slice(0, 300), { since, topK: 5, topChars: 3500, otherChars: 2000 });
     }
-    if (call.name === 'read_more') return sources.read(Number(args.source), String(args.find ?? '').slice(0, 100));
-    if (call.name === 'read_file') return readFilePages(files, String(args.file), Number(args.page), String(args.find ?? '').slice(0, 100));
-    if (call.name === 'purchases') return await sources.purchases(String(args.question ?? '').slice(0, 600));
-    return '(unknown lookup)';
+    if (call.name === 'read_more') return () => sources.read(Number(args.source), String(args.find ?? '').slice(0, 100));
+    if (call.name === 'read_file') return () => readFilePages(files, String(args.file), Number(args.page), String(args.find ?? '').slice(0, 100));
+    if (call.name === 'purchases') {
+      const rows = await sources.purchases(String(args.question ?? '').slice(0, 600));
+      return () => rows;
+    }
+    return () => '(unknown lookup)';
   } catch (err) {
     logger.warn(`Lookup ${call.name} failed.`, err);
-    return '(that lookup failed; answer from what you have)';
+    return () => '(that lookup failed; answer from what you have)';
   }
 }

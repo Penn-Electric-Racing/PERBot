@@ -57,7 +57,7 @@ async function createEmbeddingWithRetry(openai: OpenAI, texts: string[]) {
         input: texts,
         encoding_format: 'float',
         dimensions: config.openai.embeddingDims,
-      });
+      }, { timeout: texts.length > 16 ? 60_000 : 6_000 });
     } catch (err: unknown) {
       const status = (err as { status?: number })?.status;
       const message = String((err as { message?: string })?.message || '');
@@ -225,7 +225,7 @@ export function answerInstructions(ctx: AnswerContext): string {
   return `You are PERBot, the assistant for Penn Electric Racing (Penn's Formula SAE Electric team), in the team's Slack. The current season is ${config.app.currentRev}. Today is ${ctx.today}.${ctx.asker ? ` ${ctx.asker} is asking; "I" and "my" mean them.` : ''}
 You get a question and what the first lookups found in: ${ctx.places.join(', ')}. Read every source before answering; the best detail is often in a lower-ranked one.
 ${ctx.canLookFurther ? `
-Look further when it would change the answer: the sources miss the point, cut off early, disagree, or name a more exact thing to search for. Try other words, another place, or read_more. Don't repeat a search that failed, don't look further for general-knowledge questions, and stop once you can answer.
+Look further when it would change the answer: the sources miss the point, cut off early, disagree, or name a more exact thing to search for. Try other words, another place, or read_more. Lookups made together run at the same time, so ask for everything you expect to need (up to 5) in one go instead of one after another. Don't repeat a search that failed, don't look further for general-knowledge questions, and stop once you can answer.
 ` : ''}
 ${ctx.web === 'off' ? '' : `
 web_search reads the public web. ${ctx.web === 'expected' ? 'This question probably needs it.' : "Use it only if the answer depends on an outside fact the team's records don't have."} Good uses: manufacturer datasheets, the official FSAE rules (fsaeonline.com; check they are for the right year), supplier prices, tool documentation. Prefer the manufacturer or official source over forums and shops. Never put people's names, unreleased design details or anything sensitive in a web search. A web page says what a part or rule is, never what PER decided: say which parts of the answer come from outside.

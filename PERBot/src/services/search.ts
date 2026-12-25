@@ -163,16 +163,42 @@ export function expandTerms(query: string): Array<{ term: string; weight: number
   return [...out.entries()].map(([term, weight]) => ({ term, weight }));
 }
 
-function vectorTop(loaded: LoadedIndex, q: Float32Array, allowed: Uint8Array, topN: number) {
-  const { embeddings, scales, dims, index } = loaded;
+/** Dot product over the first `n` dimensions, four at a time (V8 doesn't vectorize a plain loop). */
+function dotAt(q: Float32Array, e: Int8Array, base: number, n: number): number {
+  let a = 0, b = 0, c = 0, d = 0;
+  let i = 0;
+  for (; i + 3 < n; i += 4) {
+    a += q[i]! * e[base + i]!;
+    b += q[i + 1]! * e[base + i + 1]!;
+    c += q[i + 2]! * e[base + i + 2]!;
+    d += q[i + 3]! * e[base + i + 3]!;
+  }
+  for (; i < n; i++) a += q[i]! * e[base + i]!;
+  return a + b + c + d;
+}
+
+const COARSE_DIMS = 256;
+const SHORTLIST = 2500;
+
+/**
+ * Best chunks by cosine. text-embedding-3 vectors carry most of their meaning in the leading dimensions,
+ * so those pick a generous shortlist and only that is scored in full. Scoring all of ~50k chunks took
+ * 350 ms per phrase, and blocked every other search while it ran.
+ */
+export function vectorTop(loaded: Pick<LoadedIndex, 'embeddings' | 'scales' | 'dims'>, q: Float32Array, allowed: Uint8Array, topN: number, shortlist = SHORTLIST) {
+  const { embeddings, scales, dims } = loaded;
+  let ids: number[] = [];
+  for (let c = 0; c < allowed.length; c++) if (allowed[c]) ids.push(c);
+  if (dims > COARSE_DIMS && ids.length > shortlist) {
+    const coarse = new Float32Array(ids.length);
+    for (let k = 0; k < ids.length; k++) coarse[k] = dotAt(q, embeddings, ids[k]! * dims, COARSE_DIMS) * scales[ids[k]!]!;
+    const cutoff = Float32Array.from(coarse).sort()[ids.length - shortlist]!;
+    ids = ids.filter((_, k) => coarse[k]! >= cutoff);
+  }
   const scored: Array<{ idx: number; score: number }> = [];
-  for (let c = 0; c < index.chunks.length; c++) {
-    if (!allowed[c]) continue;
-    const base = c * dims;
-    let dot = 0;
-    for (let d = 0; d < dims; d++) dot += q[d]! * embeddings[base + d]!;
-    dot *= scales[c]!;
-    if (dot > 0.15) scored.push({ idx: c, score: dot });
+  for (const c of ids) {
+    const score = dotAt(q, embeddings, c * dims, dims) * scales[c]!;
+    if (score > 0.15) scored.push({ idx: c, score });
   }
   scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, topN);

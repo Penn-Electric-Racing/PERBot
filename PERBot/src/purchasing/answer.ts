@@ -114,7 +114,8 @@ Reply with the JSON plan.`;
     input: wellFormed(prompt),
     reasoning: { effort: 'low' },
     text: { format: { type: 'json_schema', name: 'purchase_plan', strict: true, schema: PLAN_SCHEMA } },
-  }, { timeout: 30_000 });
+    // Usually 1-2 s. A hung call used to be waited out three times.
+  }, { timeout: 12_000, maxRetries: 1 });
   await recordUsage(config.answers.smallModel, response.usage);
   const plan = sanitizePlan(extractJson(response.output_text ?? ''));
   logger.info(`Purchasing plan: ${JSON.stringify(plan)}`);
