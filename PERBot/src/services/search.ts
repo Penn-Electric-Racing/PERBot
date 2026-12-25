@@ -1,3 +1,4 @@
+import { oneRulebook } from '../utils/rulebooks.js';
 import { config } from '../config.js';
 import type { ChunkRecord, PageRecord, ParsedQuery, SearchResponse, SearchResult, SourceKind } from '../types.js';
 import { bm25Query } from '../utils/bm25.js';
@@ -342,7 +343,7 @@ export function rankPages(loaded: LoadedIndex, parsed: ParsedQuery, queryEmbeddi
   }
 
   ranked.sort((a, b) => b.score - a.score);
-  return ranked;
+  return oneRulebook(ranked, queryText);
 }
 
 /** fused[0], reranked[0], fused[1], reranked[1], … with duplicates dropped. */
