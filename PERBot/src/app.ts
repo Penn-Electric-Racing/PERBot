@@ -15,7 +15,7 @@ import {
   type LoadedIndex,
 } from './services/index-store.js';
 import { downloadIndexFromRelease, fetchIndexStamp } from './services/index-downloader.js';
-import { isReadableFile, loadAttachments, type Attachment } from './services/attachments.js';
+import { describeAttachments, isReadableFile, loadAttachments, type Attachment } from './services/attachments.js';
 import { answerCatchUp, answerLookup, imageContent, type Answer, type ImageInput, type Progress } from './services/answerer.js';
 import { startPrivateIndex, privateIndex } from './services/privateIndex.js';
 import { onBudgetChange, usageSummary } from './services/usage.js';
@@ -23,7 +23,7 @@ import { answerPurchasing, buildPurchasingBlocks } from './purchasing/answer.js'
 import { loadPurchaseRecords } from './purchasing/records.js';
 import { chatReply, seriousReply, summarizeThread, type ThreadMessage } from './services/llm.js';
 import { parseMention, taggedUsers } from './services/mention.js';
-import { planMention, type MentionPlan } from './services/plan.js';
+import { planMention, type MentionPlan, threadContext } from './services/plan.js';
 import { botTurnAllowed } from './utils/botLoop.js';
 import { buildAnswerBlocks } from './services/slack-format.js';
 import { registerNotifyActions } from './notify/actions.js';
@@ -32,6 +32,9 @@ import { assignFromMention, registerAssignCommand, registerAssignShortcut } from
 import { registerSponsorActions } from './sponsorship/actions.js';
 import { registerSponsorCommands } from './sponsorship/slack.js';
 import { registerBenbuysCommand } from './benbuys/slack.js';
+import { draftOrder, formOptions } from './actions/order.js';
+import { draftPage } from './actions/page.js';
+import { correctionFromThread, correctionFromVote, CORRECTIONS_REQUEST, listCorrections, postOrderDraft, postPageDraft, postTaskDraft, registerActions, taskWording } from './actions/slack.js';
 import { logAnswer, newAnswerId, pruneLog } from './feedback/log.js';
 import { feedbackBlock, registerFeedback, REPORT_REQUEST, sendReport } from './feedback/slack.js';
 import { isImage, loadImages } from './arrivals/pipeline.js';
@@ -519,6 +522,11 @@ app.event('app_mention', async ({ event, client, context }) => {
     return;
   }
 
+  if (CORRECTIONS_REQUEST.test(withoutBot)) {
+    await client.chat.postEphemeral({ channel: event.channel, user: (event as any).user, thread_ts: event.thread_ts, ...(await listCorrections((event as any).user)) } as any);
+    return;
+  }
+
   // Two bots that tag each other would otherwise answer forever.
   const fromBot = Boolean((event as any).bot_id);
   if (fromBot && !botTurnAllowed(`${event.channel}:${threadTs}`)) {
@@ -603,6 +611,35 @@ app.event('app_mention', async ({ event, client, context }) => {
       return;
     }
 
+    if (plan.kind === 'order' || plan.kind === 'task' || plan.kind === 'page' || plan.kind === 'correction') {
+      // Drafts and corrections come from teammates, in channels only the team can see.
+      if (fromBot || !teamOnly || !userId) {
+        await reply("I can only do that for a teammate, in a channel that isn't shared outside the team.");
+        return;
+      }
+      const where = { channel: event.channel, threadTs };
+      const said = threadContext(thread);
+      if (plan.kind === 'order') {
+        progress?.status('Filling out the purchase form…');
+        const { items } = await draftOrder({ text: mention.full, thread: said, channel, images: imageContent(images), files });
+        if (items.length) await postOrderDraft(live, where, items);
+        else await reply('What should I order? Send a product link or a vendor and part number, how many, and which subsystem it is for.');
+      } else if (plan.kind === 'task') {
+        const task = taskWording(mention.request);
+        await postTaskDraft(live, where, task.text, [...new Set([...(task.self ? [userId] : []), ...tagged.keys()])]);
+      } else if (plan.kind === 'correction') {
+        await reply(await correctionFromThread(client, { ...where, message: mention.request, thread: said, user: userId, name: asker ?? 'a teammate', ts: event.ts }));
+      } else {
+        progress?.status('Drafting the page…');
+        const docs = await ensureIndexLoaded();
+        const parts = [said && `Slack thread:\n${threadContext(thread, 20_000)}`, files.length && describeAttachments(files, question)].filter(Boolean);
+        if (!parts.length && docs) parts.push((await answerLookup(docs, { plan: { ...plan, kind: 'lookup', sources: ['docs', 'slack', 'code'] }, asker, images, allowPrivate: true, progress })).summary);
+        const link = await client.chat.getPermalink({ channel: event.channel, message_ts: threadTs }).then((x) => x.permalink, () => undefined);
+        await postPageDraft(live, { ...where, link }, await draftPage(docs, mention.request, parts.join('\n\n')));
+      }
+      return;
+    }
+
     if (plan.kind === 'lookup' && plan.sources.every((x) => x === 'purchasing') && !images.length && !files.length) {
       progress?.status('Checking orders…');
       const answer = await answerPurchasing(question, asker);
@@ -626,7 +663,8 @@ app.event('app_mention', async ({ event, client, context }) => {
   }
 });
 
-registerFeedback(app);
+registerFeedback(app, (vote) => correctionFromVote(app.client, vote));
+registerActions(app);
 registerNotifyActions(app);
 registerSponsorCommands(app);
 registerOpsTaskActions(app);
@@ -657,6 +695,7 @@ async function main(): Promise<void> {
   // After the docs index, so the two don't peak in memory together.
   await startPrivateIndex();
   // So the first order question doesn't wait for the whole table.
+  formOptions().catch((err) => logger.warn('Could not preload the purchase form choices.', err));
   loadPurchaseRecords().catch((err) => logger.warn('Could not preload purchasing; the first question will.', err));
 
   if (!loaded && config.app.autoBootstrapOnMissingIndex) {

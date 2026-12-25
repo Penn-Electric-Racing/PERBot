@@ -15,7 +15,7 @@ import { recordUsage } from './usage.js';
  * question; answers never treat it as evidence, or PERBot would repeat a teammate's guess as a lookup.
  */
 
-export type PlanKind = 'lookup' | 'catchup' | 'thread' | 'chat' | 'serious';
+export type PlanKind = 'lookup' | 'catchup' | 'order' | 'task' | 'page' | 'correction' | 'thread' | 'chat' | 'serious';
 export const PLAN_SOURCES = ['docs', 'purchasing', 'slack', 'code'] as const;
 export type PlanSource = (typeof PLAN_SOURCES)[number];
 
@@ -91,7 +91,7 @@ const EVENT = /\b(?:meeting|workday|gbm|pdr|cdr|design review)\b/i;
 export function sanitizeMentionPlan(raw: any, input: PlanInput): MentionPlan {
   const fallback = fallbackPlan(input);
   if (!raw || typeof raw !== 'object') return fallback;
-  let kind: PlanKind = ['lookup', 'catchup', 'thread', 'chat', 'serious'].includes(raw.kind) ? raw.kind : fallback.kind;
+  let kind: PlanKind = ['lookup', 'catchup', 'order', 'task', 'page', 'correction', 'thread', 'chat', 'serious'].includes(raw.kind) ? raw.kind : fallback.kind;
   if (kind === 'thread' && !input.inThread) kind = 'lookup';
   // In a thread the same words may mean the thread, which only the planner can tell.
   if ((kind === 'lookup' || kind === 'chat') && !input.inThread && CATCH_UP.test(input.mention.request)) kind = 'catchup';
@@ -144,7 +144,7 @@ const PLAN_SCHEMA = {
   additionalProperties: false,
   required: ['kind', 'question', 'sources', 'searches', 'since', 'until', 'quick', 'channels', 'web', 'compute'],
   properties: {
-    kind: { type: 'string', enum: ['lookup', 'catchup', 'thread', 'chat', 'serious'] },
+    kind: { type: 'string', enum: ['lookup', 'catchup', 'order', 'task', 'page', 'correction', 'thread', 'chat', 'serious'] },
     question: { type: 'string' },
     sources: { type: 'array', items: { type: 'string', enum: [...PLAN_SOURCES] } },
     searches: { type: 'array', items: { type: 'string' } },
@@ -169,6 +169,10 @@ Today is ${weekday(today)} ${today}. The current season is ${config.app.currentR
 kind:
 - "lookup": any sincere question or request for information: the car, the team, its people, parts, orders, meetings, processes, or general engineering and school topics. Blunt, misspelled, one-word ("bearings?") and slangy questions count. When unsure between lookup and chat, pick lookup.
 - "catchup": wants to know what happened over a period in a subteam, project or the whole team: "catch me up on accumulator", "what did I miss this week", "what's been going on with drivetrain since Dec 10". Not a question about one part or decision (lookup), and not "catch me up" or "what did I miss" with no topic inside a thread (thread). One meeting or workday is a lookup.
+- "order": asks PERBot to buy, order or request a part, or to fill out PEFS or the purchase form: "can you order 5 of mcmaster 91290A115 for suspension", "fill out PEFS for this", "we need 2 more of these, put in a request". Asking whether, when or how something is ordered is a lookup, and so is "what should we buy".
+- "task": asks PERBot to create a task or to-do for someone: "make a task for Sam to email the supplier by Friday". "remind me what X is" is a lookup.
+- "page": asks PERBot to write something up as a Notion page or doc: "turn this thread into a Notion page", "write a page on flashing the BMS". Asking for an explanation is a lookup.
+- "correction": tells PERBot its answer was wrong or that a fact has changed, stating what is right or just objecting: "that's wrong, we switched to the 7 inch display", "no, Sam runs that now". A question ("are you sure?", "isn't it 5?") is a lookup.
 - "thread": asks to summarize or recap this Slack thread, or what the people in it said or decided. Only when in_thread is true. A question about the car or an order is a lookup even if the thread already discussed it.
 - "serious": the person may be hurt, unwell, in danger or thinking of harming themselves, even if worded as a joke ("I'm about to short myself across the accumulator", "there's a lump on my head, should I worry"). Obvious hyperbole ("this harness is killing me") is chat.
 - "chat": banter, greetings, insults, thanks, roast or ranking requests, gossip-bait about teammates, questions about PERBot itself, and requests it can't do (order food, post elsewhere). "What is this", "what's wrong here" or "identify this" with an image is a lookup.

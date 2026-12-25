@@ -54,6 +54,15 @@ const CASES: Case[] = [
   { text: 'what do the fsae rules say about tsal color', kind: 'lookup', web: true },
   { text: 'how much heat does a 100s pack make at 50A rms with 3 mohm per cell, and plot it from 0 to 200A', kind: 'lookup', compute: true },
   { text: 'when is the next gbm', kind: 'lookup', web: false, compute: false },
+  // Actions
+  { text: 'can you order 5 of mcmaster 91290A115 for suspension', kind: 'order' },
+  { text: 'fill out pefs for this https://www.digikey.com/en/products/detail/x/123 need 10 for daqdash', kind: 'order' },
+  { text: 'did we order the 91290A115 screws', kind: 'lookup', sources: ['purchasing'] },
+  { text: 'how do i submit a pefs order', kind: 'lookup' },
+  { text: 'make a task for sam to email the supplier by friday', kind: 'task' },
+  { text: 'turn this thread into a notion page', thread: [{ name: 'Sam Lee', text: 'to bleed the brakes, start at the rear left' }, { name: 'Kim Roe', text: 'and use the DOT 4 fluid' }], kind: 'page' },
+  { text: "that's wrong, we switched to the 7 inch display last week", thread: [{ name: 'Sam Lee', text: 'what display are we using' }, { name: 'PERBot', text: 'The 5 inch Waveshare. [1]', isSelf: true }], kind: 'correction' },
+  { text: 'are you sure its 5 inches?', thread: [{ name: 'Sam Lee', text: 'what display are we using' }, { name: 'PERBot', text: 'The 5 inch Waveshare. [1]', isSelf: true }], kind: 'lookup' },
   // Catch-ups
   { text: 'catch me up on accumulator', kind: 'catchup' },
   { text: 'what did i miss this week', kind: 'catchup' },

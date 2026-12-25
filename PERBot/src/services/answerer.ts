@@ -6,6 +6,7 @@ import type { PageRecord, SearchResult, SourceKind } from '../types.js';
 import { teamToday } from '../utils/dates.js';
 import { logger } from '../utils/logger.js';
 import { escapeSlack } from '../utils/text.js';
+import { relevantCorrections, type Correction } from '../actions/corrections.js';
 import { describeAttachments, readFilePages, uploadForCode, type Attachment } from './attachments.js';
 import { catchUpInstructions, conversationsFor } from './catchup.js';
 import type { LoadedIndex } from './index-store.js';
@@ -117,6 +118,22 @@ class Sources {
     return this.format(this.add({ page, chunk: index.index.chunks[first]!, score: 0 } as SearchResult, index), text);
   }
 
+  /** Facts leads approved after PERBot got something wrong. */
+  corrections(list: Correction[]): string {
+    return list
+      .map((c, i) => {
+        const id = `correction:${c.at}:${i}`;
+        const page = {
+          id, source: 'slack', kind: 'doc', title: `Team correction from ${c.by}`, url: c.link, path: ['Slack', 'Team corrections', c.about], pathText: 'Team corrections',
+          createdTime: c.at, lastEditedTime: c.at, revNumber: null, docDate: c.at.slice(0, 10), isHistorical: false, textLength: c.fact.length, inferredBranch: 'unknown', inferredSubsystem: 'unknown', inferredDocType: 'unknown',
+        } as PageRecord;
+        const chunk = { id, pageId: id, chunkIndex: 0, heading: null, text: c.fact, hash: '', scale: 0 };
+        const { n } = this.add({ page, chunk, score: 0, lexicalScore: 0, semanticScore: 0, excerpt: '' }, this.docs);
+        return `[${n}] TEAM CORRECTION, dated ${c.at.slice(0, 10)}, from ${c.by}, approved by a lead. About: ${c.about}\n${c.fact}`;
+      })
+      .join('\n\n');
+  }
+
   title(n: number): string | undefined {
     return this.list.find((s) => s.n === n)?.result.page.title;
   }
@@ -199,6 +216,13 @@ export async function answerLookup(docs: LoadedIndex, req: AnswerRequest): Promi
   const wanted = plan.sources.filter((s): s is SearchPlace => s !== 'purchasing' && places.includes(s));
   if (!wanted.length) wanted.push('docs');
 
+  const known = req.allowPrivate
+    ? await relevantCorrections(question).catch((err) => {
+        logger.warn('Could not check saved corrections.', err);
+        return [];
+      })
+    : [];
+  const corrected = known.length ? `## corrections\n${sources.corrections(known)}\n\n` : '';
   progress?.status(`Checking ${placeNames([...wanted, ...(plan.sources.includes('purchasing') ? ['purchasing' as const] : [])])}…`);
   const first = await Promise.all([
     ...wanted.map(async (place) => {
@@ -231,7 +255,7 @@ export async function answerLookup(docs: LoadedIndex, req: AnswerRequest): Promi
     {
       role: 'user',
       content: [
-        { type: 'input_text', text: wellFormed(`Question: ${question}\n${images.length ? `\nThe question comes with ${images.length} image(s), attached here.\n` : ''}${files.length ? `\n${describeAttachments(files, question)}\n` : ''}\nWhat the first lookups found:\n\n${first.join('\n\n')}`) },
+        { type: 'input_text', text: wellFormed(`Question: ${question}\n${images.length ? `\nThe question comes with ${images.length} image(s), attached here.\n` : ''}${files.length ? `\n${describeAttachments(files, question)}\n` : ''}\nWhat the first lookups found:\n\n${corrected}${first.join('\n\n')}`) },
         ...imageContent(images),
       ],
     },

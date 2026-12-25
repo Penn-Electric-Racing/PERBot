@@ -191,6 +191,11 @@ function assignModal(meta: AssignMeta, prefill: { users: string[]; task: string;
   };
 }
 
+/** The assign form, opened from a button. */
+export async function openAssignForm(client: WebClient, triggerId: string, meta: AssignMeta, prefill: { users: string[]; task: string; dueIso: string | null }): Promise<void> {
+  await client.views.open({ trigger_id: triggerId, view: assignModal(meta, prefill) as any });
+}
+
 const USAGE =
   'Usage: `/assign @person <task> [by <date>]` — e.g. `/assign @koseli Email Toray about carbon by Friday`. ' +
   'Several people are fine; `me` works too. No date → due next Saturday. Plain `/assign` opens a form.';
