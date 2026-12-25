@@ -15,6 +15,7 @@ import {
   type LoadedIndex,
 } from './services/index-store.js';
 import { downloadIndexFromRelease, fetchIndexStamp } from './services/index-downloader.js';
+import { isReadableFile, loadAttachments, type Attachment } from './services/attachments.js';
 import { answerCatchUp, answerLookup, imageContent, type Answer, type ImageInput, type Progress } from './services/answerer.js';
 import { startPrivateIndex, privateIndex } from './services/privateIndex.js';
 import { onBudgetChange, usageSummary } from './services/usage.js';
@@ -160,7 +161,7 @@ async function refreshIndexIfNewer(): Promise<void> {
 // Search
 // ---------------------------------------------------------------------------------------------
 
-async function answerQuery(plan: MentionPlan, opts: { asker?: string; images?: ImageInput[]; allowPrivate: boolean; progress?: Progress }): Promise<Answer> {
+async function answerQuery(plan: MentionPlan, opts: { asker?: string; images?: ImageInput[]; files?: Attachment[]; allowPrivate: boolean; progress?: Progress }): Promise<Answer> {
   const loaded = await ensureIndexLoaded();
   if (!loaded) {
     const status = await loadStatus();
@@ -402,12 +403,12 @@ async function fetchThread(client: any, channel: string, threadTs: string, botUs
   const res = await client.conversations.replies({ channel, ts: threadTs, limit: 200 });
   const messages: Array<ThreadMessage & { files: any[] }> = [];
   for (const m of res.messages ?? []) {
-    const files = (m.files ?? []).filter(isImage);
+    const files = (m.files ?? []).filter((f: any) => isImage(f) || isReadableFile(f));
     if ((!m.text && !files.length) || m.ts === beforeTs) continue;
     const isSelf = Boolean(botUserId && m.user === botUserId);
     if (isSelf && isProgressMessage(m.text ?? '')) continue;
     const name = isSelf ? 'PERBot' : m.user ? await displayName(client, m.user) : m.username || 'someone';
-    const text = `${m.text ?? ''}${files.length ? ' [sent an image]' : ''}`;
+    const text = `${m.text ?? ''}${files.length ? ` [sent ${files.map((f: any) => (isImage(f) ? 'an image' : f.name)).join(', ')}]` : ''}`;
     const names = await namesFor(client, taggedUsers(text));
     messages.push({ name, text: text.replace(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g, (_: string, id: string) => `@${names.get(id) ?? id}`), isSelf, files });
   }
@@ -422,15 +423,28 @@ function liveReply(client: any, channel: string, threadTs: string): LiveReply {
   });
 }
 
+async function postPlots(client: any, channel: string, threadTs: string, answer: Answer): Promise<void> {
+  for (const [i, plot] of (answer.plots ?? []).entries()) {
+    try {
+      await client.files.uploadV2({ channel_id: channel, thread_ts: threadTs, file: plot.data, filename: `perbot-plot-${i + 1}.png`, title: 'Plot' });
+    } catch (err: any) {
+      logger.warn('Could not post a plot.', err);
+      const needsScope = err?.data?.error === 'missing_scope';
+      await client.chat.postMessage({ channel, thread_ts: threadTs, text: needsScope ? "I made a plot but I'm not allowed to upload files here yet (a maintainer needs to add the `files:write` permission)." : "I made a plot but couldn't upload it." });
+      return;
+    }
+  }
+}
+
 /** Posts an answer with feedback buttons and logs it. */
-async function finishAnswer(live: LiveReply, answer: Answer, ctx: { plan: MentionPlan; channel: string; lookedUp?: string; started: number }): Promise<void> {
+async function finishAnswer(live: LiveReply, answer: Answer, ctx: { plan: MentionPlan; channel: string; lookedUp?: string; started: number; attached?: boolean }): Promise<void> {
   const id = newAnswerId();
   const real = answer.model !== 'none';
   const ts = await live.finish(answer.summary.slice(0, 2900), [...buildAnswerBlocks(answer, ctx.lookedUp), ...(real ? [feedbackBlock(id)] : [])]);
   if (!real) return;
   await logAnswer({
     id, channel: ctx.channel, ts, kind: ctx.plan.kind, question: ctx.plan.question, answer: answer.summary,
-    sources: [...answer.cited.map((c) => c.result.page.url), ...(answer.purchaseLinks.length ? ['purchasing'] : [])],
+    sources: [...answer.cited.map((c) => c.result.page.url), ...(answer.web ?? []).map((w) => w.url), ...(ctx.attached ? ['attachment'] : []), ...(answer.purchaseLinks.length ? ['purchasing'] : [])],
     model: answer.model, seconds: (Date.now() - ctx.started) / 1000,
   });
 }
@@ -451,7 +465,7 @@ const POINTS_AT_IMAGE = /\b(?:this|that|these|those|it|image|photo|pic|pics|pict
 
 async function imagesFor(client: any, event: any, thread: Array<{ files: any[] }>, request: string): Promise<{ images: ImageInput[]; failed: boolean }> {
   const own = (event.files ?? []).filter(isImage);
-  const files = own.length ? own : !request || POINTS_AT_IMAGE.test(request) ? [...thread].reverse().find((m) => m.files.length)?.files ?? [] : [];
+  const files = own.length ? own : !request || POINTS_AT_IMAGE.test(request) ? [...thread].reverse().find((m) => m.files.some(isImage))?.files.filter(isImage) ?? [] : [];
   if (!files.length) return { images: [], failed: false };
   try {
     const images = await loadImages(client, files.slice(0, 3));
@@ -460,6 +474,14 @@ async function imagesFor(client: any, event: any, thread: Array<{ files: any[] }
     logger.warn('Could not load the image.', err);
     return { images: [], failed: own.length > 0 };
   }
+}
+
+/** Attached documents and data, or the newest ones above when the question points at them. */
+async function attachmentsFor(event: any, thread: Array<{ files: any[] }>, request: string) {
+  const own = (event.files ?? []).filter(isReadableFile);
+  const points = !request || POINTS_AT_IMAGE.test(request) || /\b(?:file|pdf|datasheet|data ?sheet|csv|spreadsheet|log|doc|document|attached|attachment)\b/i.test(request);
+  const above = points ? [...thread].reverse().find((m) => m.files.some(isReadableFile))?.files.filter(isReadableFile) ?? [] : [];
+  return loadAttachments(own.length ? own : above);
 }
 
 app.event('app_mention', async ({ event, client, context }) => {
@@ -513,7 +535,7 @@ app.event('app_mention', async ({ event, client, context }) => {
   const progress = fromBot ? undefined : live;
   const reply = (text: string, blocks?: any[]) => live.finish(text, blocks);
 
-  const hasOwnImage = ((event as any).files ?? []).some(isImage);
+  const hasOwnImage = ((event as any).files ?? []).some((f: any) => isImage(f) || isReadableFile(f));
   if (!mention.full && !hasOwnImage && !inThread) {
     await reply('Ask me a PER docs question after mentioning me. Example: `@PERBot what changed in REV11 chassis?`');
     return;
@@ -536,15 +558,22 @@ app.event('app_mention', async ({ event, client, context }) => {
       await reply("I couldn't open that image. Try posting it again as a PNG or JPEG.");
       return;
     }
+    const { attachments: files, problems } = await attachmentsFor(event, thread, mention.request);
+    if (problems.length && !files.length && !images.length) {
+      await reply(`${problems.join('. ')}.`);
+      return;
+    }
     if (!mention.full) {
-      if (!images.length && !thread.length) {
+      if (!images.length && !files.length && !thread.length) {
         await reply('What would you like to know?');
         return;
       }
       // Only a tag: the question is whatever was posted above, or the image itself.
-      mention.full = mention.request = images.length ? 'What is this, and what should I know about it?' : 'Answer the last open question in this thread.';
+      mention.full = mention.request = images.length || files.length ? 'What is this, and what should I know about it?' : 'Answer the last open question in this thread.';
     }
-    const plan = await planMention({ mention, thread, inThread, asker, channel, images: imageContent(images) });
+    const plan = await planMention({ mention, thread, inThread, asker, channel, images: imageContent(images), files: files.map((f) => f.name) });
+    // A question about an attachment is a lookup even if the wording sounds like small talk.
+    if (files.length && plan.kind === 'chat') Object.assign(plan, { kind: 'lookup', sources: ['docs'] });
     const { question } = plan;
     logger.info(
       `Mention intent=${plan.kind}${plan.sources.length ? `:${plan.sources.join('+')}` : ''} inThread=${inThread} question="${question.slice(0, 120)}"` +
@@ -574,7 +603,7 @@ app.event('app_mention', async ({ event, client, context }) => {
       return;
     }
 
-    if (plan.kind === 'lookup' && plan.sources.every((x) => x === 'purchasing') && !images.length) {
+    if (plan.kind === 'lookup' && plan.sources.every((x) => x === 'purchasing') && !images.length && !files.length) {
       progress?.status('Checking orders…');
       const answer = await answerPurchasing(question, asker);
       if (answer.matched > 0) {
@@ -587,9 +616,10 @@ app.event('app_mention', async ({ event, client, context }) => {
       plan.sources = ['purchasing', 'docs', 'slack'];
     }
 
-    const answer = await answerQuery(plan, { asker, images, allowPrivate: teamOnly, progress });
+    const answer = await answerQuery(plan, { asker, images, files, allowPrivate: teamOnly, progress });
     // The text is what notifications show and what a follow-up in this thread reads back.
-    await finishAnswer(live, answer, { plan, channel: event.channel, lookedUp: reworded(mention.request, question), started });
+    await finishAnswer(live, answer, { plan, channel: event.channel, lookedUp: reworded(mention.request, question), started, attached: files.length + images.length > 0 });
+    await postPlots(client, event.channel, threadTs, answer);
   } catch (error) {
     logger.error('Mention handler failed.', error);
     await reply('Something broke while I was answering that. Try again in a minute; if it keeps happening, tell a PERBot maintainer.');

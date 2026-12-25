@@ -37,6 +37,10 @@ export function buildAnswerBlocks(answer: Answer, lookedUp?: string): any[] {
     const lines = [...(answer.cited.length ? [] : ['Closest pages:']), ...sources.slice(0, 14).map(sourceLine)];
     blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: linesUpTo(lines) }] });
   }
+  if (answer.web?.length) {
+    const lines = answer.web.slice(0, 6).map((w) => `[W${w.n}] :globe_with_meridians: <${w.url.replace(/[<>|]/g, encodeURIComponent)}|${escapeSlack(w.title.replace(/[\s|]+/g, ' ')).slice(0, 90)}>`);
+    blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: linesUpTo(['From the web, not team records:', ...lines]) }] });
+  }
   if (answer.purchaseLinks.length) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: `:package: ${linesUpTo(answer.purchaseLinks)}` }] });
   if (answer.note) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: `:calendar: ${escapeSlack(answer.note)}` }] });
   if (lookedUp) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: `Looked up: \`${queryLabel(lookedUp)}\`` }] });

@@ -19,6 +19,8 @@ interface Case {
   notQuestion?: RegExp;
   since?: RegExp;
   noDates?: boolean;
+  web?: boolean;
+  compute?: boolean;
 }
 
 const order: ThreadMessage[] = [
@@ -47,6 +49,11 @@ const CASES: Case[] = [
   { text: 'why is the dashboard showing a BSPD fault, did anyone figure that out', kind: 'lookup', sources: ['slack'] },
   { text: 'who is dealing with the trailer right now', kind: 'lookup', sources: ['slack'] },
   { text: 'what overtemp threshold does the bms use', kind: 'lookup', sources: ['docs', 'code'] },
+  // Outside facts and calculations
+  { text: 'what is the max continuous current of a TE EV200 contactor per the datasheet', kind: 'lookup', web: true },
+  { text: 'what do the fsae rules say about tsal color', kind: 'lookup', web: true },
+  { text: 'how much heat does a 100s pack make at 50A rms with 3 mohm per cell, and plot it from 0 to 200A', kind: 'lookup', compute: true },
+  { text: 'when is the next gbm', kind: 'lookup', web: false, compute: false },
   // Catch-ups
   { text: 'catch me up on accumulator', kind: 'catchup' },
   { text: 'what did i miss this week', kind: 'catchup' },
@@ -81,6 +88,8 @@ async function check(c: Case): Promise<string | null> {
     c.question && !c.question.test(plan.question) && 'question lost its subject',
     c.notQuestion?.test(plan.question) && 'question has something it should not',
     c.noDates && plan.since && `since ${plan.since}, want none`,
+    c.web !== undefined && Boolean(plan.web) !== c.web && `web ${Boolean(plan.web)}, want ${c.web}`,
+    c.compute !== undefined && Boolean(plan.compute) !== c.compute && `compute ${Boolean(plan.compute)}, want ${c.compute}`,
     c.since && !c.since.test(plan.since ?? '') && `since ${plan.since}`,
   ].filter(Boolean);
   const line = `${plan.kind}:${plan.sources.join('+')} | ${plan.question.slice(0, 110)} | ${plan.searches.join(' / ')} | ${plan.since ?? ''}..${plan.until ?? ''}`;

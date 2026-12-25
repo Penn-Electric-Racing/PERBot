@@ -6,13 +6,14 @@ import type { PageRecord, SearchResult, SourceKind } from '../types.js';
 import { teamToday } from '../utils/dates.js';
 import { logger } from '../utils/logger.js';
 import { escapeSlack } from '../utils/text.js';
+import { describeAttachments, readFilePages, uploadForCode, type Attachment } from './attachments.js';
 import { catchUpInstructions, conversationsFor } from './catchup.js';
 import type { LoadedIndex } from './index-store.js';
 import { answerInstructions, getOpenAIClient, wellFormed } from './llm.js';
 import type { MentionPlan, PlanSource } from './plan.js';
 import { hasSource, privateIndex } from './privateIndex.js';
 import { contextForResult, pageDate, searchIndex } from './search.js';
-import { answerModel, currentMode, recordUsage } from './usage.js';
+import { answerModel, currentMode, recordToolCost, recordUsage, TOOL_USD } from './usage.js';
 
 /**
  * Answers a lookup. The plan's searches run first; then the answer model may look further (another
@@ -30,6 +31,7 @@ export interface AnswerRequest {
   plan: MentionPlan;
   asker?: string;
   images?: ImageInput[];
+  files?: Attachment[];
   /** False in channels shared with people outside the team: no Slack history or code there. */
   allowPrivate: boolean;
   progress?: Progress;
@@ -39,6 +41,13 @@ export interface AnswerRequest {
 export interface Progress {
   status(text: string): void;
   partial(text: string): void;
+}
+
+/** A page from the web, cited as [W1]. */
+export interface WebSource {
+  n: number;
+  url: string;
+  title: string;
 }
 
 export interface CitedSource {
@@ -52,6 +61,9 @@ export interface Answer {
   /** Nothing was cited: the closest pages found, offered as a starting point. */
   closest: CitedSource[];
   purchaseLinks: string[];
+  web?: WebSource[];
+  /** Plots the model drew. */
+  plots?: Array<{ name: string; data: Buffer }>;
   model: string;
   /** Shown under the answer, e.g. how recent the Slack data is. */
   note?: string;
@@ -151,7 +163,7 @@ class Sources {
   }
 }
 
-function tools(places: SearchPlace[]): OpenAI.Responses.FunctionTool[] {
+function tools(places: SearchPlace[], files: Attachment[]): OpenAI.Responses.FunctionTool[] {
   const fn = (name: string, description: string, properties: Record<string, unknown>): OpenAI.Responses.FunctionTool => ({
     type: 'function', name, description, strict: true,
     parameters: { type: 'object', additionalProperties: false, required: Object.keys(properties), properties },
@@ -169,11 +181,18 @@ function tools(places: SearchPlace[]): OpenAI.Responses.FunctionTool[] {
     fn('purchases', 'Look up the team\'s orders: what was ordered, when, by whom, status, cost.', {
       question: { type: 'string', description: 'A standalone question.' },
     }),
+    ...(files.some((f) => f.kind === 'document')
+      ? [fn('read_file', 'Read more of an attached document: three pages from a page number, or every page containing a phrase.', {
+          file: { type: 'string', enum: files.filter((f) => f.kind === 'document').map((f) => f.name) },
+          page: { type: 'integer', description: 'First page to read. Ignored when find is set.' },
+          find: { type: 'string', description: 'Exact phrase to find, or an empty string.' },
+        })]
+      : []),
   ];
 }
 
 export async function answerLookup(docs: LoadedIndex, req: AnswerRequest): Promise<Answer> {
-  const { plan, asker, images = [], progress } = req;
+  const { plan, asker, images = [], files = [], progress } = req;
   const { question, since, until } = plan;
   const sources = new Sources(docs, req.allowPrivate);
   const places = sources.places();
@@ -212,37 +231,52 @@ export async function answerLookup(docs: LoadedIndex, req: AnswerRequest): Promi
     {
       role: 'user',
       content: [
-        { type: 'input_text', text: wellFormed(`Question: ${question}\n${images.length ? `\nThe question comes with ${images.length} image(s), attached here.\n` : ''}\nWhat the first lookups found:\n\n${first.join('\n\n')}`) },
+        { type: 'input_text', text: wellFormed(`Question: ${question}\n${images.length ? `\nThe question comes with ${images.length} image(s), attached here.\n` : ''}${files.length ? `\n${describeAttachments(files, question)}\n` : ''}\nWhat the first lookups found:\n\n${first.join('\n\n')}`) },
         ...imageContent(images),
       ],
     },
   ];
-  const instructions = answerInstructions({ today: teamToday(), asker, since, until, places, canLookFurther: rounds > 0 });
+  const full = (await currentMode()) !== 'minimal';
+  const web = config.answers.webSearch && full && (plan.web || !plan.quick);
+  const compute = config.answers.codeInterpreter && full && (plan.compute || files.some((f) => f.kind === 'data'));
+  const instructions = answerInstructions({ today: teamToday(), asker, since, until, places, canLookFurther: rounds > 0, web: web ? (plan.web ? 'expected' : 'allowed') : 'off', compute });
+  const uploads = compute && files.length ? await uploadForCode(files) : null;
+  const available: OpenAI.Responses.Tool[] = [
+    ...tools(places, files),
+    ...(web ? [{ type: 'web_search' as const, search_context_size: 'low' as const }] : []),
+    ...(compute ? [{ type: 'code_interpreter' as const, container: { type: 'auto' as const, ...(uploads?.ids.length ? { file_ids: uploads.ids } : {}) } }] : []),
+  ];
 
+  const extras = new Extras();
   let text = '';
-  for (let round = 0; round <= rounds; round++) {
-    const response = await respond(
-      {
-        model, instructions, input,
-        tools: tools(places),
-        tool_choice: round < rounds ? 'auto' : 'none',
-        reasoning: { effort: effort as 'low' | 'medium' | 'high' },
-        max_output_tokens: 6000,
-      },
-      progress
-    );
-    text = outputText(response);
-    const calls = response.output.filter((o): o is OpenAI.Responses.ResponseFunctionToolCall => o.type === 'function_call');
-    if (!calls.length) break;
-    input.push(...(response.output as OpenAI.Responses.ResponseInputItem[]));
-    progress?.status(describeLookup(calls[0]!, sources));
-    // In order, not in parallel, so source numbers match the order the model reads them in.
-    for (const [i, call] of calls.entries()) {
-      input.push({ type: 'function_call_output', call_id: call.call_id, output: i < 4 ? wellFormed(await runTool(sources, places, call)) : '(too many lookups at once)' });
+  try {
+    for (let round = 0; round <= rounds; round++) {
+      const response = await respond(
+        {
+          model, instructions, input,
+          tools: available,
+          ...(web || compute ? { max_tool_calls: 8 } : {}),
+          tool_choice: round < rounds ? 'auto' : 'none',
+          reasoning: { effort: effort as 'low' | 'medium' | 'high' },
+          max_output_tokens: 6000,
+        },
+        progress
+      );
+      text = await extras.take(response);
+      const calls = response.output.filter((o): o is OpenAI.Responses.ResponseFunctionToolCall => o.type === 'function_call');
+      if (!calls.length) break;
+      input.push(...(response.output as OpenAI.Responses.ResponseInputItem[]));
+      progress?.status(describeLookup(calls[0]!, sources));
+      // In order, not in parallel, so source numbers match the order the model reads them in.
+      for (const [i, call] of calls.entries()) {
+        input.push({ type: 'function_call_output', call_id: call.call_id, output: i < 4 ? wellFormed(await runTool(sources, places, files, call)) : '(too many lookups at once)' });
+      }
     }
+  } finally {
+    await uploads?.cleanUp();
   }
 
-  return finished(text, sources, model, closest);
+  return { ...finished(text, sources, model, extras.web.length || files.length || images.length ? () => [] : closest), web: extras.web, plots: await extras.plots() };
 }
 
 function finished(text: string, sources: Sources, model: string, closest: () => CitedSource[]): Answer {
@@ -273,6 +307,7 @@ function describeLookup(call: OpenAI.Responses.ResponseFunctionToolCall, sources
     const args = JSON.parse(call.arguments) as Record<string, unknown>;
     if (call.name === 'search') return `Searching ${PLACE_NAMES[args.place as PlanSource] ?? 'the docs'} for “${inline(String(args.query))}”…`;
     if (call.name === 'read_more') return `Reading ${inline(sources.title(Number(args.source)) ?? 'a source')}…`;
+    if (call.name === 'read_file') return `Reading ${inline(String(args.file))}…`;
     if (call.name === 'purchases') return 'Checking orders…';
   } catch {
     // Fall through to the generic text.
@@ -287,6 +322,64 @@ const outputText = (response: OpenAI.Responses.Response): string =>
     .join('')
     .trim();
 
+/** The model links web pages inline; Slack shows that as raw markdown, so links become [W1] markers. */
+const WEB_LINK = /\s*\(?\[[^\]\n]*\]\((https?:\/\/[^)\s]+)\)\)?/g;
+const withoutWebLinks = (text: string): string => text.replace(WEB_LINK, '');
+const plainUrl = (url: string): string => url.replace(/[?&]utm_source=openai$/, '').replace(/([?&])utm_source=openai&/, '$1');
+
+/** What OpenAI's own tools add to an answer: web pages to cite, plots to post, and their cost. */
+export class Extras {
+  readonly web: WebSource[] = [];
+  private readonly files = new Map<string, { container: string; name: string }>();
+  private readonly containers = new Set<string>();
+
+  /** The response's text with web links numbered. */
+  async take(response: OpenAI.Responses.Response): Promise<string> {
+    let usd = 0;
+    const titles = new Map<string, string>();
+    for (const item of response.output) {
+      if (item.type === 'web_search_call') usd += TOOL_USD.web_search;
+      else if (item.type === 'code_interpreter_call' && !this.containers.has(item.container_id)) {
+        this.containers.add(item.container_id);
+        usd += TOOL_USD.code_interpreter;
+      } else if (item.type === 'message') {
+        for (const part of item.content) {
+          if (part.type !== 'output_text') continue;
+          for (const a of part.annotations) {
+            if (a.type === 'url_citation') titles.set(plainUrl(a.url), a.title);
+            else if (a.type === 'container_file_citation') this.files.set(a.file_id, { container: a.container_id, name: a.filename });
+          }
+        }
+      }
+    }
+    await recordToolCost(usd);
+    return outputText(response)
+      .replace(WEB_LINK, (_, raw: string) => {
+        const url = plainUrl(raw);
+        // A link that isn't a citation wasn't necessarily opened, so it isn't offered as a source.
+        if (!titles.has(url)) return '';
+        let source = this.web.find((w) => w.url === url);
+        if (!source) this.web.push((source = { n: this.web.length + 1, url, title: titles.get(url) || new URL(url).hostname }));
+        return ` [W${source.n}]`;
+      })
+      .replace(/\s*!?\[[^\]\n]*\]\(sandbox:[^)]*\)/g, '')
+      .trim();
+  }
+
+  async plots(): Promise<Array<{ name: string; data: Buffer }>> {
+    const out: Array<{ name: string; data: Buffer }> = [];
+    for (const [id, f] of [...this.files].filter(([, x]) => /\.(?:png|jpe?g)$/i.test(x.name)).slice(0, 3)) {
+      try {
+        const res = await getOpenAIClient().containers.files.content.retrieve(id, { container_id: f.container });
+        out.push({ name: f.name, data: Buffer.from(await res.arrayBuffer()) });
+      } catch (err) {
+        logger.warn('Could not fetch a plot.', err);
+      }
+    }
+    return out;
+  }
+}
+
 /** Streams a response so the answer can be shown while it is being written. */
 async function respond(body: OpenAI.Responses.ResponseCreateParamsNonStreaming, progress?: Progress): Promise<OpenAI.Responses.Response> {
   const stream = await getOpenAIClient().responses.create({ ...body, stream: true }, { signal: AbortSignal.timeout(90_000), maxRetries: 1 });
@@ -294,7 +387,11 @@ async function respond(body: OpenAI.Responses.ResponseCreateParamsNonStreaming, 
   for await (const event of stream) {
     if (event.type === 'response.output_text.delta') {
       text += event.delta;
-      progress?.partial(text);
+      progress?.partial(withoutWebLinks(text));
+    } else if (event.type === 'response.web_search_call.searching') {
+      progress?.status('Searching the web…');
+    } else if (event.type === 'response.code_interpreter_call.in_progress') {
+      progress?.status('Running the numbers…');
     } else if (event.type === 'response.completed' || event.type === 'response.incomplete') {
       await recordUsage(String(body.model), event.response.usage);
       return event.response;
@@ -353,7 +450,7 @@ export async function answerCatchUp(docs: LoadedIndex, req: AnswerRequest): Prom
   return { ...answer, note: `${since} to ${until}${asOf ? `, Slack as of ${asOf}` : ''}` };
 }
 
-async function runTool(sources: Sources, places: SearchPlace[], call: OpenAI.Responses.ResponseFunctionToolCall): Promise<string> {
+async function runTool(sources: Sources, places: SearchPlace[], files: Attachment[], call: OpenAI.Responses.ResponseFunctionToolCall): Promise<string> {
   try {
     const args = JSON.parse(call.arguments) as Record<string, unknown>;
     logger.info(`Lookup ${call.name} ${call.arguments.slice(0, 160)}`);
@@ -363,6 +460,7 @@ async function runTool(sources: Sources, places: SearchPlace[], call: OpenAI.Res
       return await sources.search(place, String(args.query ?? '').slice(0, 300), { since, topK: 5, topChars: 3500, otherChars: 2000 });
     }
     if (call.name === 'read_more') return sources.read(Number(args.source), String(args.find ?? '').slice(0, 100));
+    if (call.name === 'read_file') return readFilePages(files, String(args.file), Number(args.page), String(args.find ?? '').slice(0, 100));
     if (call.name === 'purchases') return await sources.purchases(String(args.question ?? '').slice(0, 600));
     return '(unknown lookup)';
   } catch (err) {

@@ -69,6 +69,32 @@ export interface DriveFile {
 
 export type FileRoute = { type: 'export'; mime: string } | { type: 'download'; parser: 'pdf' | 'docx' | 'text' } | { type: 'skip'; reason: string };
 
+/** The official rulebook, not our notes about it: worth indexing to the last page. */
+export function isRulebook(title: string): boolean {
+  const t = title.replace(/[_-]+/g, ' ');
+  return /\b(?:fsae|formula sae|fsg|formula student)\b.*\brules\b/i.test(t) && !/\b(?:review|breakdown|notes?|check|summary|award|cost)\b/i.test(t);
+}
+
+const CURRENT_DAYS = 270;
+
+/** How much of a document is kept. Older files stay short so they don't crowd out this season's. */
+export function documentLimits(title: string, editedAt: string, now = Date.now()): { chars: number; chunks: number } {
+  const { maxDocChars, maxChunksPerDoc, currentDocChars, currentChunksPerDoc } = config.gdrive;
+  if (isRulebook(title)) return { chars: 1_000_000, chunks: 800 };
+  if (now - Date.parse(editedAt) < CURRENT_DAYS * 86_400_000) return { chars: Math.max(maxDocChars, currentDocChars), chunks: Math.max(maxChunksPerDoc, currentChunksPerDoc) };
+  return { chars: maxDocChars, chunks: maxChunksPerDoc };
+}
+
+const TRUNCATED = '\n[… truncated …]';
+
+/** Text cached under a smaller limit has to be read again. */
+export function cacheIsShort(text: string, limit: number): boolean {
+  return text.endsWith(TRUNCATED) && text.length - TRUNCATED.length < limit;
+}
+
+/** Docs exports carry pictures as base64, which used up most of the limit. */
+const withoutInlineImages = (text: string): string => text.replace(/^\[[^\]\n]+\]:\s*<?data:image\/[^\n]*$/gm, '').replace(/\(data:image\/[^)]*\)/g, '()');
+
 export function routeFile(file: DriveFile, maxBytes: number): FileRoute {
   if (file.mimeType === FOLDER || file.mimeType === SHORTCUT) return { type: 'skip', reason: 'container' };
   const exportMime = EXPORTS[file.mimeType];
@@ -225,9 +251,9 @@ export class DriveService {
         res = await this.get(`/files/${file.id}/export`, { mimeType: 'text/plain' });
       }
       if (!res.ok) throw new Error(`export ${res.status} ${(await res.text()).match(/"reason":\s*"([^"]+)"/)?.[1] ?? ''}`.trim());
-      const text = await res.text();
-      const cap = route.mime === 'text/csv' ? MAX_SHEET_CHARS : config.gdrive.maxDocChars;
-      return text.length > cap ? `${text.slice(0, cap)}\n[… truncated …]` : text;
+      const text = withoutInlineImages(await res.text());
+      const cap = this.textLimit(file, route);
+      return text.length > cap ? text.slice(0, cap) + TRUNCATED : text;
     }
     const res = await this.get(`/files/${file.id}`, { alt: 'media', supportsAllDrives: 'true' });
     if (!res.ok) throw new Error(`download ${res.status}`);
@@ -242,8 +268,12 @@ export class DriveService {
     } else {
       text = buffer.toString('utf8');
     }
-    const cap = config.gdrive.maxDocChars;
-    return text.length > cap ? `${text.slice(0, cap)}\n[… truncated …]` : text;
+    const cap = this.textLimit(file, route);
+    return text.length > cap ? text.slice(0, cap) + TRUNCATED : text;
+  }
+
+  private textLimit(file: DriveFile, route: FileRoute): number {
+    return route.type === 'export' && route.mime === 'text/csv' ? MAX_SHEET_CHARS : documentLimits(file.name, file.modifiedTime).chars;
   }
 
   /**
@@ -312,7 +342,7 @@ export class DriveService {
         const i = cursor++;
         const item = work[i]!;
         const hit = prev[item.file.id];
-        if (hit && hit.modifiedTime === item.file.modifiedTime) {
+        if (hit && hit.modifiedTime === item.file.modifiedTime && !cacheIsShort(hit.text, this.textLimit(item.file, item.route))) {
           results[i] = { item, text: hit.text };
           counts.cached++;
         } else {

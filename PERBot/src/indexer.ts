@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { config, hasDrive } from './config.js';
 import { NotionService } from './services/notion.js';
-import { DriveService } from './sources/drive.js';
+import { DriveService, documentLimits } from './sources/drive.js';
 import { loadServiceAccountKey, ServiceAccountAuth } from './sources/googleAuth.js';
 import type { SourceDocument } from './sources/types.js';
 import { downloadBuildInputsFromRelease } from './services/index-downloader.js';
@@ -214,7 +214,7 @@ async function main(): Promise<void> {
           ? config.gdrive.recordMaxChunks
           : doc.ancestors.some((a) => /datasheet/i.test(a))
             ? config.gdrive.datasheetMaxChunks
-            : config.gdrive.maxChunksPerDoc;
+            : documentLimits(doc.title, doc.lastEditedTime).chunks;
     if (pieces.length > cap) pieces.length = cap;
     pages.push(page);
     pieces.forEach((piece, chunkIndex) => {
