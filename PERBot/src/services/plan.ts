@@ -1,5 +1,6 @@
 import type OpenAI from 'openai';
 import { config, hasOpenAI } from '../config.js';
+import { CATCHUP_DAYS } from './catchup.js';
 import { addDays, teamToday, weekday } from '../utils/dates.js';
 import { logger } from '../utils/logger.js';
 import { heuristicIntent, getOpenAIClient, wellFormed, type ThreadMessage } from './llm.js';
@@ -14,7 +15,7 @@ import { recordUsage } from './usage.js';
  * question; answers never treat it as evidence, or PERBot would repeat a teammate's guess as a lookup.
  */
 
-export type PlanKind = 'lookup' | 'thread' | 'chat' | 'serious';
+export type PlanKind = 'lookup' | 'catchup' | 'thread' | 'chat' | 'serious';
 export const PLAN_SOURCES = ['docs', 'purchasing', 'slack', 'code'] as const;
 export type PlanSource = (typeof PLAN_SOURCES)[number];
 
@@ -27,6 +28,10 @@ export interface MentionPlan {
   /** YYYY-MM-DD bounds when the question is about a time window. */
   since?: string;
   until?: string;
+  /** One fact, likely answered by the first searches: answered with less digging, so sooner. */
+  quick?: boolean;
+  /** For a catch-up: the channels to read. Empty means the whole team. */
+  channels?: string[];
 }
 
 export interface PlanInput {
@@ -35,6 +40,8 @@ export interface PlanInput {
   inThread: boolean;
   asker?: string;
   today?: string;
+  /** The channel the message is in, for "catch me up" with no topic. */
+  channel?: string;
   /** Images sent with the message (or earlier in the thread, when it points at them). */
   images?: OpenAI.Responses.ResponseInputImage[];
 }
@@ -70,12 +77,19 @@ const day = (v: unknown): string | undefined => (typeof v === 'string' && /^\d{4
 const RECENT_EVENT = /\b(?:last|latest|most recent|newest)\s+(?!year|season)(?:[\w-]+\s+){0,3}(?:meetings?|workday|gbm|updates?|notes|minutes|agenda)\b/i;
 const RECENT_DAYS = 21;
 
+const CATCH_UP = /\b(?:catch me up|(?:get|bring) me (?:caught )?up(?: to (?:speed|date))?|(?:what )?(?:did|have|has) i miss(?:ed)?|fill me in)\b/i;
+/** One event has its own notes; a catch-up is about a period. */
+const EVENT = /\b(?:meeting|workday|gbm|pdr|cdr|design review)\b/i;
+
 /** Keeps only valid values; anything missing falls back to the heuristic plan. */
 export function sanitizeMentionPlan(raw: any, input: PlanInput): MentionPlan {
   const fallback = fallbackPlan(input);
   if (!raw || typeof raw !== 'object') return fallback;
-  let kind: PlanKind = ['lookup', 'thread', 'chat', 'serious'].includes(raw.kind) ? raw.kind : fallback.kind;
+  let kind: PlanKind = ['lookup', 'catchup', 'thread', 'chat', 'serious'].includes(raw.kind) ? raw.kind : fallback.kind;
   if (kind === 'thread' && !input.inThread) kind = 'lookup';
+  // In a thread the same words may mean the thread, which only the planner can tell.
+  if (kind === 'lookup' && !input.inThread && CATCH_UP.test(input.mention.request)) kind = 'catchup';
+  if (kind === 'catchup' && EVENT.test(input.mention.request) && !CATCH_UP.test(input.mention.request)) kind = 'lookup';
   const text = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 600) : '');
   // `rev:11`-style filters are typed on purpose; the rewrite must not lose them.
   const filters = [...input.mention.request.matchAll(FILTER_TOKEN)].map((m) => m[1]!);
@@ -89,8 +103,14 @@ export function sanitizeMentionPlan(raw: any, input: PlanInput): MentionPlan {
   const today = input.today ?? teamToday();
   const olderRev = new RegExp(`\\brev:?\\s?(?!${config.app.currentRev.replace(/\D/g, '')}\\b)\\d`, 'i').test(question);
   const recent = kind === 'lookup' && !olderRev && RECENT_EVENT.test(`${input.mention.request}\n${question}`);
-  const since = day(raw.since) ?? (recent ? addDays(today, -RECENT_DAYS) : undefined);
+  let since = day(raw.since) ?? (recent ? addDays(today, -RECENT_DAYS) : undefined);
   const until = day(raw.until);
+  if (kind === 'catchup') {
+    if (!since || since > today) since = addDays(today, -CATCHUP_DAYS);
+    // Longer than the window allows: cover the most recent part rather than dropping the dates.
+    const oldest = addDays(until && until < today ? until : today, -MAX_WINDOW_DAYS);
+    if (since < oldest) since = oldest;
+  }
   const days = since ? (Date.parse(until ?? today) - Date.parse(since)) / 86_400_000 : 0;
   const usable = days >= 0 && days <= MAX_WINDOW_DAYS;
   return {
@@ -98,22 +118,32 @@ export function sanitizeMentionPlan(raw: any, input: PlanInput): MentionPlan {
     question,
     sources: kind === 'lookup' ? (sources.length ? [...sources] : ['docs']) : [],
     searches,
+    ...(kind === 'lookup' && raw.quick === true ? { quick: true } : {}),
+    ...(kind === 'catchup' ? { channels: (Array.isArray(raw.channels) ? raw.channels : []).filter((c: unknown): c is string => config.private.slackChannels.includes(c as string)).slice(0, 6), ...bareCatchUp(input) } : {}),
     ...(usable && since ? { since } : {}),
     ...(usable && since && until ? { until } : {}),
   };
 }
 
+/** "catch me up" alone, asked in a work channel, means that channel. */
+function bareCatchUp({ mention, channel }: PlanInput): Partial<MentionPlan> {
+  const rest = mention.request.replace(CATCH_UP, ' ').replace(/\b(?:please|pls|hey|hi|can you|could you|on|here|this|last|past|week|weeks|month|today|yesterday|since|the|few|days|what|lately|recently|\d+)\b/gi, ' ');
+  return channel && channel !== 'general' && config.private.slackChannels.includes(channel) && !/[a-z]/i.test(rest) ? { channels: [channel], question: `Catch me up on ${channel.replace(/[_-]/g, ' ')}`, searches: [] } : {};
+}
+
 const PLAN_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['kind', 'question', 'sources', 'searches', 'since', 'until'],
+  required: ['kind', 'question', 'sources', 'searches', 'since', 'until', 'quick', 'channels'],
   properties: {
-    kind: { type: 'string', enum: ['lookup', 'thread', 'chat', 'serious'] },
+    kind: { type: 'string', enum: ['lookup', 'catchup', 'thread', 'chat', 'serious'] },
     question: { type: 'string' },
     sources: { type: 'array', items: { type: 'string', enum: [...PLAN_SOURCES] } },
     searches: { type: 'array', items: { type: 'string' } },
     since: { type: ['string', 'null'] },
     until: { type: ['string', 'null'] },
+    quick: { type: 'boolean' },
+    channels: { type: 'array', items: { type: 'string' } },
   },
 };
 
@@ -128,6 +158,7 @@ Today is ${weekday(today)} ${today}. The current season is ${config.app.currentR
 
 kind:
 - "lookup": any sincere question or request for information: the car, the team, its people, parts, orders, meetings, processes, or general engineering and school topics. Blunt, misspelled, one-word ("bearings?") and slangy questions count. When unsure between lookup and chat, pick lookup.
+- "catchup": wants to know what happened over a period in a subteam, project or the whole team: "catch me up on accumulator", "what did I miss this week", "what's been going on with drivetrain since Dec 10". Not a question about one part or decision (lookup), and not "catch me up" or "what did I miss" with no topic inside a thread (thread). One meeting or workday is a lookup.
 - "thread": asks to summarize or recap this Slack thread, or what the people in it said or decided. Only when in_thread is true. A question about the car or an order is a lookup even if the thread already discussed it.
 - "serious": the person may be hurt, unwell, in danger or thinking of harming themselves, even if worded as a joke ("I'm about to short myself across the accumulator", "there's a lump on my head, should I worry"). Obvious hyperbole ("this harness is killing me") is chat.
 - "chat": banter, greetings, insults, thanks, roast or ranking requests, gossip-bait about teammates, questions about PERBot itself, and requests it can't do (order food, post elsewhere). "What is this", "what's wrong here" or "identify this" with an image is a lookup.
@@ -141,7 +172,9 @@ sources, for a lookup (every one that could plausibly hold the answer; usually 1
 
 question: the request as one short standalone question that makes sense without the thread. Keep the writer's wording and part numbers. Replace "it", "this order" or "they" using the thread. Replace "I"/"my" with the asker's name only when it is about orders they placed or tasks assigned to them; "what display do I have for the dashboard" is about the car, so write "we". Leave "we" as "we": it means the team, never PERBot. Drop greetings, recaps and commentary. Never put an answer or claim from the thread into the question. For chat, thread or serious, just repeat the request.
 searches: unless only purchasing is used, 1-3 short keyword searches worded differently from the question, using terms a team document would use: expand or contract acronyms, synonyms (motor controller / inverter), a likely page title ("REV12 PCM PDR"). For code, make one of them likely identifiers ("torqueCommand inverter CAN"). Don't guess the answer. Empty for a pure purchasing, chat, thread or serious message.
-since / until: YYYY-MM-DD bounds only when the question is about a time window or a recent event ("today", "last workday", "this past week", "in October"). Workdays are on Saturdays. "Latest" or "most recent" means the last 3 weeks. Only for windows of about two months or less: for "last year" or "last season" leave them null and name the REV in the question and searches instead. Otherwise null.
+since / until: YYYY-MM-DD bounds only when the question is about a time window or a recent event ("today", "last workday", "this past week", "in October"). Workdays are on Saturdays. "Latest" or "most recent" means the last 3 weeks. Only for windows of about two months or less: for "last year" or "last season" leave them null and name the REV in the question and searches instead. Otherwise null. For a catchup with no period given, null.
+quick: true for a lookup of one plain fact (a date, a person, a status, one number, where something is) or a general-knowledge question. False for how, why, compare, list-all, troubleshooting, firmware behavior and anything with an image.
+channels, for a catchup only: the channels where that topic is discussed, 1-6 from this list: ${config.private.slackChannels.join(', ')}. Include neighbors that share the work (accumulator: accumulator, ele_secondary). Empty for the whole team${input.channel ? `. With no topic given, use the channel they are in, #${input.channel}, if it is in the list` : ''}. Empty for every other kind.
 
 in_thread: ${inThread}
 asker: ${asker ?? 'unknown'}

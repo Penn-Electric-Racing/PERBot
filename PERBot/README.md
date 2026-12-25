@@ -188,6 +188,13 @@ How a mention is answered (`src/services/plan.ts`):
 2. The lookups run. Thread messages only help understand the question; they are never used as evidence.
 3. The answer model writes the reply from the results.
 
+While it works, the reply shows what is being checked and then the answer as it is written
+(`src/utils/liveReply.ts`). One-fact questions skip most of the follow-up searching, so they finish sooner.
+
+`@PERBot catch me up on accumulator since Dec 10` (`src/services/catchup.ts`) reads every conversation in
+the topic's channels for the period, plus dated docs and orders. The default period is two weeks and the
+longest is 70 days. With no topic it covers the channel it is asked in; inside a thread, the thread.
+
 Messages suggesting someone is hurt or in danger get a plain reply with emergency numbers, never a joke.
 Other bots get at most 6 replies per thread in 10 minutes. After changing the planner prompt, run
 `npm run plan:eval`; after changing search, run `npm run search:eval`.
@@ -213,7 +220,7 @@ Besides Notion and Drive, PERBot can search public Slack channels and the team's
 SLACK_SEARCH_CHANNELS=ele_daq,mechanical        # public channels PERBot is a member of
 CODE_SEARCH_REPOS=owner/repo,owner/firmware@dev # add @branch when work happens off the default branch
 GITHUB_CODE_TOKEN=                              # read-only (Contents: read), only for private repos
-PRIVATE_INDEX_REFRESH_HOURS=6
+PRIVATE_INDEX_REFRESH_HOURS=1
 ```
 
 The bot builds this index itself (`npm run index:private` runs it by hand) and keeps it in

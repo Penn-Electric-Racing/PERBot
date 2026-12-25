@@ -113,7 +113,7 @@ export const config = {
     // "owner/repo" or "owner/repo@branch", comma-separated. Private ones need a read-only token that covers them.
     codeRepos: optionalList('CODE_SEARCH_REPOS'),
     codeToken: process.env.GITHUB_CODE_TOKEN?.trim() || '',
-    refreshHours: optionalNumber('PRIVATE_INDEX_REFRESH_HOURS', 6),
+    refreshHours: optionalNumber('PRIVATE_INDEX_REFRESH_HOURS', 1),
     indexPath: path.resolve(optionalString('PRIVATE_INDEX_PATH', './data/private/index.json')),
     embeddingsPath: path.resolve(optionalString('PRIVATE_EMBEDDINGS_PATH', './data/private/embeddings.i8')),
     slackCachePath: path.resolve(optionalString('SLACK_CACHE_PATH', './data/private/slack-cache.json')),

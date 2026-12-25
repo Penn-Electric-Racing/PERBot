@@ -34,10 +34,11 @@ export function buildAnswerBlocks(answer: Answer, lookedUp?: string): any[] {
   const blocks: any[] = [{ type: 'section', text: { type: 'mrkdwn', text: answer.summary.slice(0, 2900) } }];
   const sources = answer.cited.length ? answer.cited : answer.closest;
   if (sources.length) {
-    const lines = [...(answer.cited.length ? [] : ['Closest pages:']), ...sources.slice(0, 10).map(sourceLine)];
+    const lines = [...(answer.cited.length ? [] : ['Closest pages:']), ...sources.slice(0, 14).map(sourceLine)];
     blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: linesUpTo(lines) }] });
   }
   if (answer.purchaseLinks.length) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: `:package: ${linesUpTo(answer.purchaseLinks)}` }] });
+  if (answer.note) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: `:calendar: ${escapeSlack(answer.note)}` }] });
   if (lookedUp) blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: `Looked up: \`${queryLabel(lookedUp)}\`` }] });
   return blocks;
 }

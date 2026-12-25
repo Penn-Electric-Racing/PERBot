@@ -2,9 +2,11 @@ import type OpenAI from 'openai';
 import { citedRowLinks, lookupPurchases, purchasesAsSource } from '../purchasing/answer.js';
 import type { PurchaseRecord } from '../purchasing/records.js';
 import { config, hasOpenAI } from '../config.js';
-import type { SearchResult, SourceKind } from '../types.js';
+import type { PageRecord, SearchResult, SourceKind } from '../types.js';
 import { teamToday } from '../utils/dates.js';
 import { logger } from '../utils/logger.js';
+import { escapeSlack } from '../utils/text.js';
+import { catchUpInstructions, conversationsFor } from './catchup.js';
 import type { LoadedIndex } from './index-store.js';
 import { answerInstructions, getOpenAIClient, wellFormed } from './llm.js';
 import type { MentionPlan, PlanSource } from './plan.js';
@@ -30,6 +32,13 @@ export interface AnswerRequest {
   images?: ImageInput[];
   /** False in channels shared with people outside the team: no Slack history or code there. */
   allowPrivate: boolean;
+  progress?: Progress;
+}
+
+/** Called while an answer is worked out, so the person waiting can see it. */
+export interface Progress {
+  status(text: string): void;
+  partial(text: string): void;
 }
 
 export interface CitedSource {
@@ -44,6 +53,8 @@ export interface Answer {
   closest: CitedSource[];
   purchaseLinks: string[];
   model: string;
+  /** Shown under the answer, e.g. how recent the Slack data is. */
+  note?: string;
 }
 
 /** Where a search result points: code links go to the lines that matched. */
@@ -85,6 +96,17 @@ class Sources {
       return this.format(source, contextForResult(index, r, i === 0 ? opts.topChars : opts.otherChars));
     });
     return `${weak ? '(low-confidence matches)\n' : ''}${parts.join('\n\n---\n\n')}`;
+  }
+
+  /** Adds a page chosen without a search, for a catch-up. */
+  include(page: PageRecord, index: LoadedIndex, text: string): string {
+    const first = (index.chunkIdxByPage.get(page.id) ?? [])[0];
+    if (first === undefined || this.byPage.has(page.id)) return '';
+    return this.format(this.add({ page, chunk: index.index.chunks[first]!, score: 0 } as SearchResult, index), text);
+  }
+
+  title(n: number): string | undefined {
+    return this.list.find((s) => s.n === n)?.result.page.title;
   }
 
   /** More of a source already shown, around `find` when given. */
@@ -151,13 +173,14 @@ function tools(places: SearchPlace[]): OpenAI.Responses.FunctionTool[] {
 }
 
 export async function answerLookup(docs: LoadedIndex, req: AnswerRequest): Promise<Answer> {
-  const { plan, asker, images = [] } = req;
+  const { plan, asker, images = [], progress } = req;
   const { question, since, until } = plan;
   const sources = new Sources(docs, req.allowPrivate);
   const places = sources.places();
   const wanted = plan.sources.filter((s): s is SearchPlace => s !== 'purchasing' && places.includes(s));
   if (!wanted.length) wanted.push('docs');
 
+  progress?.status(`Checking ${placeNames([...wanted, ...(plan.sources.includes('purchasing') ? ['purchasing' as const] : [])])}…`);
   const first = await Promise.all([
     ...wanted.map(async (place) => {
       const main = place === 'docs';
@@ -183,7 +206,8 @@ export async function answerLookup(docs: LoadedIndex, req: AnswerRequest): Promi
   }
 
   const model = await answerModel();
-  const rounds = (await currentMode()) === 'minimal' ? 0 : config.answers.maxLookupRounds;
+  const rounds = (await currentMode()) === 'minimal' ? 0 : plan.quick ? Math.min(1, config.answers.maxLookupRounds) : config.answers.maxLookupRounds;
+  const effort = plan.quick ? 'low' : config.answers.reasoningEffort;
   const input: OpenAI.Responses.ResponseInputItem[] = [
     {
       role: 'user',
@@ -197,27 +221,31 @@ export async function answerLookup(docs: LoadedIndex, req: AnswerRequest): Promi
 
   let text = '';
   for (let round = 0; round <= rounds; round++) {
-    const response = await getOpenAIClient().responses.create(
+    const response = await respond(
       {
         model, instructions, input,
         tools: tools(places),
         tool_choice: round < rounds ? 'auto' : 'none',
-        reasoning: { effort: config.answers.reasoningEffort as 'low' | 'medium' | 'high' },
+        reasoning: { effort: effort as 'low' | 'medium' | 'high' },
         max_output_tokens: 6000,
       },
-      { timeout: 90_000, maxRetries: 1 }
+      progress
     );
-    await recordUsage(model, response.usage);
-    text = response.output_text?.trim() ?? '';
+    text = outputText(response);
     const calls = response.output.filter((o): o is OpenAI.Responses.ResponseFunctionToolCall => o.type === 'function_call');
     if (!calls.length) break;
     input.push(...(response.output as OpenAI.Responses.ResponseInputItem[]));
+    progress?.status(describeLookup(calls[0]!, sources));
     // In order, not in parallel, so source numbers match the order the model reads them in.
     for (const [i, call] of calls.entries()) {
       input.push({ type: 'function_call_output', call_id: call.call_id, output: i < 4 ? wellFormed(await runTool(sources, places, call)) : '(too many lookups at once)' });
     }
   }
 
+  return finished(text, sources, model, closest);
+}
+
+function finished(text: string, sources: Sources, model: string, closest: () => CitedSource[]): Answer {
   const used = new Set([...text.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1])));
   const cited = sources.list.filter((s) => used.has(s.n));
   const purchaseLinks = citedRowLinks(text, sources.rows, 'P');
@@ -228,6 +256,101 @@ export async function answerLookup(docs: LoadedIndex, req: AnswerRequest): Promi
     purchaseLinks,
     model,
   };
+}
+
+const PLACE_NAMES: Record<PlanSource, string> = { docs: 'the docs', purchasing: 'orders', slack: 'Slack', code: 'the code' };
+
+function placeNames(places: PlanSource[]): string {
+  const names = places.map((p) => PLACE_NAMES[p]);
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? 'the docs';
+}
+
+/** Model- and page-written text shown in Slack: one short line that can't tag anyone or break formatting. */
+const inline = (text: string): string => escapeSlack(text.replace(/[*_`~@\s]+/g, ' ').trim().slice(0, 70));
+
+function describeLookup(call: OpenAI.Responses.ResponseFunctionToolCall, sources: Sources): string {
+  try {
+    const args = JSON.parse(call.arguments) as Record<string, unknown>;
+    if (call.name === 'search') return `Searching ${PLACE_NAMES[args.place as PlanSource] ?? 'the docs'} for “${inline(String(args.query))}”…`;
+    if (call.name === 'read_more') return `Reading ${inline(sources.title(Number(args.source)) ?? 'a source')}…`;
+    if (call.name === 'purchases') return 'Checking orders…';
+  } catch {
+    // Fall through to the generic text.
+  }
+  return 'Looking further…';
+}
+
+const outputText = (response: OpenAI.Responses.Response): string =>
+  response.output
+    .flatMap((o) => (o.type === 'message' ? o.content : []))
+    .map((c) => (c.type === 'output_text' ? c.text : ''))
+    .join('')
+    .trim();
+
+/** Streams a response so the answer can be shown while it is being written. */
+async function respond(body: OpenAI.Responses.ResponseCreateParamsNonStreaming, progress?: Progress): Promise<OpenAI.Responses.Response> {
+  const stream = await getOpenAIClient().responses.create({ ...body, stream: true }, { signal: AbortSignal.timeout(90_000), maxRetries: 1 });
+  let text = '';
+  for await (const event of stream) {
+    if (event.type === 'response.output_text.delta') {
+      text += event.delta;
+      progress?.partial(text);
+    } else if (event.type === 'response.completed' || event.type === 'response.incomplete') {
+      await recordUsage(String(body.model), event.response.usage);
+      return event.response;
+    } else if (event.type === 'response.failed') {
+      throw new Error(`OpenAI could not answer: ${event.response.error?.message ?? 'unknown error'}`);
+    } else if (event.type === 'error') {
+      throw new Error(`OpenAI stream error: ${event.message}`);
+    }
+  }
+  throw new Error('OpenAI stream ended without a response.');
+}
+
+/** "Catch me up": everything said in the topic's channels in the period, plus dated docs and orders. */
+export async function answerCatchUp(docs: LoadedIndex, req: AnswerRequest): Promise<Answer> {
+  const { plan, asker, progress } = req;
+  const today = teamToday();
+  const since = plan.since ?? today;
+  const until = plan.until ?? today;
+  const channels = plan.channels ?? [];
+  const sources = new Sources(docs, req.allowPrivate);
+  const slack = sources.places().includes('slack') ? privateIndex() : null;
+  const topic = channels.length ? plan.question : `${plan.question} ${config.app.currentRev} updates meeting notes`;
+  progress?.status(`Reading ${slack ? (channels.length ? channels.map((c) => `#${c}`).join(', ') : 'the work channels') : 'the docs'} since ${since}…`);
+
+  const said = slack ? conversationsFor(slack, channels, since, until) : [];
+  const parts = said.map((c) => sources.include(c.page, slack!, c.text));
+  const window = { since, until, searches: plan.searches };
+  const [notes, elsewhere, orders] = await Promise.all([
+    sources.search('docs', topic, { ...window, topK: 6, topChars: 4000, otherChars: 3000 }),
+    // A topic also comes up outside its own channels.
+    slack && channels.length ? sources.search('slack', plan.question, { ...window, topK: 6, topChars: 1800, otherChars: 1800 }) : '',
+    channels.length
+      ? sources.purchases(`${plan.question}: orders placed or received from ${since} to ${until}`).catch((err) => {
+          logger.warn('Purchasing lookup failed; catching up without it.', err);
+          return '(unavailable right now)';
+        })
+      : '',
+  ]);
+  const model = await answerModel();
+  logger.info(`Catch-up ${since}..${until} channels=${channels.join(',') || 'all'} conversations=${said.length} model=${model}`);
+  progress?.status(`Read ${said.length} conversation${said.length === 1 ? '' : 's'}. Writing it up…`);
+  const response = await respond(
+    {
+      model,
+      instructions: catchUpInstructions({ since, until, asker, channels, slack: Boolean(slack) }),
+      input: wellFormed(
+        `Request: ${plan.question}\n\n## slack, newest first\n${parts.filter(Boolean).join('\n\n---\n\n') || '(nothing)'}\n\n## slack, other channels\n${elsewhere || '(not searched)'}\n\n## docs (check each date; some may be older than the period)\n${notes}\n\n## purchasing database\n${orders || '(not searched)'}`
+      ),
+      reasoning: { effort: 'low' },
+      max_output_tokens: 5000,
+    },
+    progress
+  );
+  const answer = finished(outputText(response), sources, model, () => []);
+  const asOf = slack && new Date(slack.index.generatedAt).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return { ...answer, note: `${since} to ${until}${asOf ? `, Slack as of ${asOf}` : ''}` };
 }
 
 async function runTool(sources: Sources, places: SearchPlace[], call: OpenAI.Responses.ResponseFunctionToolCall): Promise<string> {

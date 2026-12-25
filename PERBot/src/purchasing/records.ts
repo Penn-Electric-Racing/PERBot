@@ -105,12 +105,20 @@ export function parsePurchaseRecord(page: any, vendors?: ReadonlyMap<string, str
   };
 }
 
-/** Rows change all day (arrivals, new orders), so the whole table is re-read at most every few minutes. */
-const CACHE_MS = 3 * 60_000;
+/**
+ * Reading the whole table takes about 20 seconds, so it happens at startup and every few hours in the
+ * background (which also drops deleted rows). In between, a question fetches only rows edited since.
+ */
+const FRESH_MS = 30_000;
+const FULL_MS = 6 * 3_600_000;
+/** Notion rounds edit times down to the minute, and its index lags a little. */
+const OVERLAP_MS = 3 * 60_000;
 const vendorNames = new VendorNames();
-let cache: { at: number; records: Promise<PurchaseRecord[]> } | null = null;
+let rows: { byId: Map<string, PurchaseRecord>; fullAt: number; at: number } | null = null;
+let loadingAll: Promise<void> | null = null;
+let updating: Promise<void> | null = null;
 
-async function fetchAll(): Promise<PurchaseRecord[]> {
+async function fetchRows(editedSince?: number): Promise<PurchaseRecord[]> {
   const client = new Client({ auth: config.notion.token, notionVersion: config.notion.apiVersion });
   const pages: any[] = [];
   let cursor: string | undefined;
@@ -118,6 +126,7 @@ async function fetchAll(): Promise<PurchaseRecord[]> {
     const response: any = await client.dataSources.query({
       data_source_id: config.benbuys.purchasingDataSourceId,
       page_size: 100,
+      ...(editedSince ? { filter: { timestamp: 'last_edited_time', last_edited_time: { on_or_after: new Date(editedSince).toISOString() } } as any } : {}),
       start_cursor: cursor,
     });
     for (const page of response.results ?? []) {
@@ -126,17 +135,43 @@ async function fetchAll(): Promise<PurchaseRecord[]> {
     cursor = response.has_more ? response.next_cursor ?? undefined : undefined;
   } while (cursor);
   const vendors = await vendorNames.forPages(client, config.benbuys.purchasingDataSourceId, pages);
-  const records = pages.map((p) => parsePurchaseRecord(p, vendors));
-  logger.info(`Purchasing: loaded ${records.length} rows from Notion.`);
-  return records;
+  return pages.map((p) => parsePurchaseRecord(p, vendors));
 }
 
-export function loadPurchaseRecords(): Promise<PurchaseRecord[]> {
-  if (cache && Date.now() - cache.at < CACHE_MS) return cache.records;
-  const records = fetchAll();
-  cache = { at: Date.now(), records };
-  records.catch(() => {
-    if (cache?.records === records) cache = null;
-  });
-  return records;
+function loadAll(): Promise<void> {
+  loadingAll ??= (async () => {
+    const at = Date.now();
+    const records = await fetchRows();
+    rows = { byId: new Map(records.map((r) => [r.id, r])), fullAt: at, at };
+    logger.info(`Purchasing: loaded ${records.length} rows from Notion.`);
+  })().finally(() => (loadingAll = null));
+  return loadingAll;
+}
+
+/** Changed rows laid over the ones already loaded. */
+export function mergeRows(byId: Map<string, PurchaseRecord>, changed: PurchaseRecord[]): Map<string, PurchaseRecord> {
+  const next = new Map(byId);
+  for (const r of changed) next.set(r.id, r);
+  return next;
+}
+
+function loadChanges(): Promise<void> {
+  updating ??= (async () => {
+    const at = Date.now();
+    const changed = await fetchRows(rows!.at - OVERLAP_MS);
+    rows = { byId: mergeRows(rows!.byId, changed), fullAt: rows!.fullAt, at };
+  })().finally(() => (updating = null));
+  return updating;
+}
+
+export async function loadPurchaseRecords(): Promise<PurchaseRecord[]> {
+  if (!rows) await loadAll();
+  else {
+    if (Date.now() - rows.fullAt > FULL_MS) loadAll().catch((err) => logger.warn('Purchasing: full reload failed; keeping the rows already loaded.', err));
+    if (Date.now() - rows.at > FRESH_MS) {
+      const from = new Date(rows.at).toISOString();
+      await loadChanges().catch((err) => logger.warn(`Purchasing: could not fetch changes; using rows as of ${from}.`, err));
+    }
+  }
+  return [...rows!.byId.values()];
 }

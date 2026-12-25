@@ -2,6 +2,7 @@ import { App } from '@slack/bolt';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { config } from './config.js';
+import { isProgressMessage, LiveReply } from './utils/liveReply.js';
 import { logger } from './utils/logger.js';
 import {
   assembleIndex,
@@ -14,10 +15,11 @@ import {
   type LoadedIndex,
 } from './services/index-store.js';
 import { downloadIndexFromRelease, fetchIndexStamp } from './services/index-downloader.js';
-import { answerLookup, imageContent, type Answer, type ImageInput } from './services/answerer.js';
+import { answerCatchUp, answerLookup, imageContent, type Answer, type ImageInput, type Progress } from './services/answerer.js';
 import { startPrivateIndex, privateIndex } from './services/privateIndex.js';
 import { onBudgetChange, usageSummary } from './services/usage.js';
 import { answerPurchasing, buildPurchasingBlocks } from './purchasing/answer.js';
+import { loadPurchaseRecords } from './purchasing/records.js';
 import { chatReply, seriousReply, summarizeThread, type ThreadMessage } from './services/llm.js';
 import { parseMention, taggedUsers } from './services/mention.js';
 import { planMention, type MentionPlan } from './services/plan.js';
@@ -156,7 +158,7 @@ async function refreshIndexIfNewer(): Promise<void> {
 // Search
 // ---------------------------------------------------------------------------------------------
 
-async function answerQuery(plan: MentionPlan, opts: { asker?: string; images?: ImageInput[]; allowPrivate: boolean }): Promise<Answer> {
+async function answerQuery(plan: MentionPlan, opts: { asker?: string; images?: ImageInput[]; allowPrivate: boolean; progress?: Progress }): Promise<Answer> {
   const loaded = await ensureIndexLoaded();
   if (!loaded) {
     const status = await loadStatus();
@@ -166,7 +168,7 @@ async function answerQuery(plan: MentionPlan, opts: { asker?: string; images?: I
         : 'I do not have a search index loaded yet. Run `/reindex`, or check that the nightly index build succeeded.';
     return { summary, cited: [], closest: [], purchaseLinks: [], model: 'none' };
   }
-  return answerLookup(loaded, { plan, ...opts });
+  return plan.kind === 'catchup' ? answerCatchUp(loaded, { plan, ...opts }) : answerLookup(loaded, { plan, ...opts });
 }
 
 /** Shown under an answer only when the question was reworded, e.g. a follow-up filled in from the thread. */
@@ -246,17 +248,19 @@ app.command('/dt', async ({ ack, command, client }) => {
     });
 
     // /dt always searches; the plan picks where besides the docs, and adds better searches and dates.
-    const plan = await planMention({ mention: { full: query, request: query }, inThread: false });
-    const sources = [...new Set(['docs' as const, ...plan.sources])];
-    const answer = await answerQuery({ ...plan, kind: 'lookup', sources }, { allowPrivate: await isTeamOnly(client, command.channel_id) });
-    await client.chat.postMessage({
-      channel: command.channel_id,
-      thread_ts: parent.ts,
-      text: answer.summary.slice(0, 2900),
-      blocks: buildAnswerBlocks(answer, reworded(query, plan.question)),
-      unfurl_links: false,
-      unfurl_media: false,
-    });
+    const live = liveReply(client, command.channel_id, parent.ts!);
+    live.status('Working out where to look…');
+    try {
+      const { name, teamOnly } = await channelInfo(client, command.channel_id);
+      const plan = await planMention({ mention: { full: query, request: query }, inThread: false, channel: name });
+      const sources = [...new Set(['docs' as const, ...plan.sources])];
+      const kind = plan.kind === 'catchup' ? ('catchup' as const) : ('lookup' as const);
+      const answer = await answerQuery({ ...plan, kind, sources }, { allowPrivate: teamOnly, progress: live });
+      await live.finish(answer.summary.slice(0, 2900), buildAnswerBlocks(answer, reworded(query, plan.question)));
+    } catch (error) {
+      logger.error('Slash command failed.', error);
+      await live.finish('Something broke while I was answering that. Try again in a minute.');
+    }
   } catch (error) {
     logger.error('Slash command failed.', error);
     await client.chat.postMessage({
@@ -398,6 +402,7 @@ async function fetchThread(client: any, channel: string, threadTs: string, botUs
     const files = (m.files ?? []).filter(isImage);
     if ((!m.text && !files.length) || m.ts === beforeTs) continue;
     const isSelf = Boolean(botUserId && m.user === botUserId);
+    if (isSelf && isProgressMessage(m.text ?? '')) continue;
     const name = isSelf ? 'PERBot' : m.user ? await displayName(client, m.user) : m.username || 'someone';
     const text = `${m.text ?? ''}${files.length ? ' [sent an image]' : ''}`;
     const names = await namesFor(client, taggedUsers(text));
@@ -406,14 +411,22 @@ async function fetchThread(client: any, channel: string, threadTs: string, botUs
   return messages;
 }
 
+function liveReply(client: any, channel: string, threadTs: string): LiveReply {
+  const common = { channel, unfurl_links: false, unfurl_media: false };
+  return new LiveReply({
+    post: (text, blocks) => client.chat.postMessage({ ...common, thread_ts: threadTs, text, ...(blocks ? { blocks } : {}) }),
+    update: (ts, text, blocks) => client.chat.update({ ...common, ts, text, blocks: blocks ?? [] }),
+  });
+}
+
 /** Slack history and code stay out of channels shared with another organization. Unsure counts as shared. */
-async function isTeamOnly(client: any, channel: string): Promise<boolean> {
+async function channelInfo(client: any, channel: string): Promise<{ name?: string; teamOnly: boolean }> {
   try {
     const { channel: c } = await client.conversations.info({ channel });
-    return !c.is_ext_shared && !c.is_pending_ext_shared;
+    return { name: c.name, teamOnly: !c.is_ext_shared && !c.is_pending_ext_shared };
   } catch (err) {
     logger.warn('Could not check whether this channel is shared externally; leaving out Slack and code.', err);
-    return false;
+    return { teamOnly: false };
   }
 }
 
@@ -471,15 +484,10 @@ app.event('app_mention', async ({ event, client, context }) => {
   const userId: string | undefined = (event as any).user;
   const tagged = await namesFor(client, taggedUsers(rawText, context.botUserId));
   const mention = parseMention(rawText, context.botUserId, tagged);
-  const reply = (text: string, blocks?: any[]) =>
-    client.chat.postMessage({
-      channel: event.channel,
-      thread_ts: threadTs,
-      text,
-      ...(blocks ? { blocks } : {}),
-      unfurl_links: false,
-      unfurl_media: false,
-    });
+  // Other bots react to a message once, so they get only the finished answer.
+  const live = liveReply(client, event.channel, threadTs);
+  const progress = fromBot ? undefined : live;
+  const reply = (text: string, blocks?: any[]) => live.finish(text, blocks);
 
   const hasOwnImage = ((event as any).files ?? []).some(isImage);
   if (!mention.full && !hasOwnImage && !inThread) {
@@ -488,7 +496,8 @@ app.event('app_mention', async ({ event, client, context }) => {
   }
 
   try {
-    const [askerName, thread] = await Promise.all([
+    const [{ name: channel, teamOnly }, askerName, thread] = await Promise.all([
+      channelInfo(client, event.channel),
       userId ? displayName(client, userId) : undefined,
       inThread
         ? fetchThread(client, event.channel, event.thread_ts!, context.botUserId, event.ts).catch((err) => {
@@ -511,7 +520,7 @@ app.event('app_mention', async ({ event, client, context }) => {
       // Only a tag: the question is whatever was posted above, or the image itself.
       mention.full = mention.request = images.length ? 'What is this, and what should I know about it?' : 'Answer the last open question in this thread.';
     }
-    const plan = await planMention({ mention, thread, inThread, asker, images: imageContent(images) });
+    const plan = await planMention({ mention, thread, inThread, asker, channel, images: imageContent(images) });
     const { question } = plan;
     logger.info(
       `Mention intent=${plan.kind}${plan.sources.length ? `:${plan.sources.join('+')}` : ''} inThread=${inThread} question="${question.slice(0, 120)}"` +
@@ -535,12 +544,14 @@ app.event('app_mention', async ({ event, client, context }) => {
         await reply("I couldn't read this thread (I may not have history access in this channel).");
         return;
       }
+      progress?.status('Reading this thread…');
       const summary = await summarizeThread(mention.request, thread);
       await reply(summary, [{ type: 'section', text: { type: 'mrkdwn', text: summary.slice(0, 2900) } }]);
       return;
     }
 
-    if (plan.sources.every((x) => x === 'purchasing') && !images.length) {
+    if (plan.kind === 'lookup' && plan.sources.every((x) => x === 'purchasing') && !images.length) {
+      progress?.status('Checking orders…');
       const answer = await answerPurchasing(question, asker);
       if (answer.matched > 0) {
         await reply(answer.summary.slice(0, 2900), buildPurchasingBlocks(answer));
@@ -550,7 +561,7 @@ app.event('app_mention', async ({ event, client, context }) => {
       plan.sources = ['purchasing', 'docs', 'slack'];
     }
 
-    const answer = await answerQuery(plan, { asker, images, allowPrivate: await isTeamOnly(client, event.channel) });
+    const answer = await answerQuery(plan, { asker, images, allowPrivate: teamOnly, progress });
     // The text is what notifications show and what a follow-up in this thread reads back.
     await reply(answer.summary.slice(0, 2900), buildAnswerBlocks(answer, reworded(mention.request, question)));
   } catch (error) {
@@ -587,6 +598,8 @@ async function main(): Promise<void> {
   const loaded = await ensureIndexLoaded();
   // After the docs index, so the two don't peak in memory together.
   await startPrivateIndex();
+  // So the first order question doesn't wait for the whole table.
+  loadPurchaseRecords().catch((err) => logger.warn('Could not preload purchasing; the first question will.', err));
 
   if (!loaded && config.app.autoBootstrapOnMissingIndex) {
     const status = await loadStatus();
