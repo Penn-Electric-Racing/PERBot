@@ -31,6 +31,8 @@ import { assignFromMention, registerAssignCommand, registerAssignShortcut } from
 import { registerSponsorActions } from './sponsorship/actions.js';
 import { registerSponsorCommands } from './sponsorship/slack.js';
 import { registerBenbuysCommand } from './benbuys/slack.js';
+import { logAnswer, newAnswerId, pruneLog } from './feedback/log.js';
+import { feedbackBlock, registerFeedback, REPORT_REQUEST, sendReport } from './feedback/slack.js';
 import { isImage, loadImages } from './arrivals/pipeline.js';
 import { handleArrivalsMention, registerArrivals } from './arrivals/slack.js';
 import { registerRaceCommand } from './race/slack.js';
@@ -249,6 +251,7 @@ app.command('/dt', async ({ ack, command, client }) => {
 
     // /dt always searches; the plan picks where besides the docs, and adds better searches and dates.
     const live = liveReply(client, command.channel_id, parent.ts!);
+    const started = Date.now();
     live.status('Working out where to look…');
     try {
       const { name, teamOnly } = await channelInfo(client, command.channel_id);
@@ -256,7 +259,7 @@ app.command('/dt', async ({ ack, command, client }) => {
       const sources = [...new Set(['docs' as const, ...plan.sources])];
       const kind = plan.kind === 'catchup' ? ('catchup' as const) : ('lookup' as const);
       const answer = await answerQuery({ ...plan, kind, sources }, { allowPrivate: teamOnly, progress: live });
-      await live.finish(answer.summary.slice(0, 2900), buildAnswerBlocks(answer, reworded(query, plan.question)));
+      await finishAnswer(live, answer, { plan: { ...plan, kind }, channel: command.channel_id, lookedUp: reworded(query, plan.question), started });
     } catch (error) {
       logger.error('Slash command failed.', error);
       await live.finish('Something broke while I was answering that. Try again in a minute.');
@@ -419,6 +422,19 @@ function liveReply(client: any, channel: string, threadTs: string): LiveReply {
   });
 }
 
+/** Posts an answer with feedback buttons and logs it. */
+async function finishAnswer(live: LiveReply, answer: Answer, ctx: { plan: MentionPlan; channel: string; lookedUp?: string; started: number }): Promise<void> {
+  const id = newAnswerId();
+  const real = answer.model !== 'none';
+  const ts = await live.finish(answer.summary.slice(0, 2900), [...buildAnswerBlocks(answer, ctx.lookedUp), ...(real ? [feedbackBlock(id)] : [])]);
+  if (!real) return;
+  await logAnswer({
+    id, channel: ctx.channel, ts, kind: ctx.plan.kind, question: ctx.plan.question, answer: answer.summary,
+    sources: [...answer.cited.map((c) => c.result.page.url), ...(answer.purchaseLinks.length ? ['purchasing'] : [])],
+    model: answer.model, seconds: (Date.now() - ctx.started) / 1000,
+  });
+}
+
 /** Slack history and code stay out of channels shared with another organization. Unsure counts as shared. */
 async function channelInfo(client: any, channel: string): Promise<{ name?: string; teamOnly: boolean }> {
   try {
@@ -474,6 +490,13 @@ app.event('app_mention', async ({ event, client, context }) => {
     return;
   }
 
+  const report = withoutBot.match(REPORT_REQUEST);
+  if (report) {
+    const text = await sendReport(client, (event as any).user, Number(report[1] ?? 30));
+    await client.chat.postEphemeral({ channel: event.channel, user: (event as any).user, thread_ts: event.thread_ts, text });
+    return;
+  }
+
   // Two bots that tag each other would otherwise answer forever.
   const fromBot = Boolean((event as any).bot_id);
   if (fromBot && !botTurnAllowed(`${event.channel}:${threadTs}`)) {
@@ -484,6 +507,7 @@ app.event('app_mention', async ({ event, client, context }) => {
   const userId: string | undefined = (event as any).user;
   const tagged = await namesFor(client, taggedUsers(rawText, context.botUserId));
   const mention = parseMention(rawText, context.botUserId, tagged);
+  const started = Date.now();
   // Other bots react to a message once, so they get only the finished answer.
   const live = liveReply(client, event.channel, threadTs);
   const progress = fromBot ? undefined : live;
@@ -554,7 +578,9 @@ app.event('app_mention', async ({ event, client, context }) => {
       progress?.status('Checking orders…');
       const answer = await answerPurchasing(question, asker);
       if (answer.matched > 0) {
-        await reply(answer.summary.slice(0, 2900), buildPurchasingBlocks(answer));
+        const id = newAnswerId();
+        const ts = await live.finish(answer.summary.slice(0, 2900), [...buildPurchasingBlocks(answer), feedbackBlock(id)]);
+        await logAnswer({ id, channel: event.channel, ts, kind: 'lookup', question, answer: answer.summary, sources: ['purchasing'], model: config.openai.answerModel, seconds: (Date.now() - started) / 1000 });
         return;
       }
       // Not in the order database: someone may have mentioned it in a doc or a channel.
@@ -563,13 +589,14 @@ app.event('app_mention', async ({ event, client, context }) => {
 
     const answer = await answerQuery(plan, { asker, images, allowPrivate: teamOnly, progress });
     // The text is what notifications show and what a follow-up in this thread reads back.
-    await reply(answer.summary.slice(0, 2900), buildAnswerBlocks(answer, reworded(mention.request, question)));
+    await finishAnswer(live, answer, { plan, channel: event.channel, lookedUp: reworded(mention.request, question), started });
   } catch (error) {
     logger.error('Mention handler failed.', error);
     await reply('Something broke while I was answering that. Try again in a minute; if it keeps happening, tell a PERBot maintainer.');
   }
 });
 
+registerFeedback(app);
 registerNotifyActions(app);
 registerSponsorCommands(app);
 registerOpsTaskActions(app);
@@ -595,6 +622,7 @@ async function main(): Promise<void> {
     app.client.chat.postMessage({ channel: config.notify.maintainerSlackId, text }).catch((err) => logger.warn('Could not send the budget notice.', err));
   });
 
+  await pruneLog().catch((err) => logger.warn('Could not prune the answer log.', err));
   const loaded = await ensureIndexLoaded();
   // After the docs index, so the two don't peak in memory together.
   await startPrivateIndex();
