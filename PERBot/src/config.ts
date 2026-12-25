@@ -94,6 +94,9 @@ export const config = {
     smallModel: optionalString('SMALL_MODEL', 'gpt-6-luna'),
     // Extra rounds of lookups the answer model may ask for before it has to answer.
     maxLookupRounds: optionalNumber('ANSWER_MAX_LOOKUP_ROUNDS', 3),
+    // OpenAI's web search (1 cent each) and code_interpreter (3 cents a session), when a question needs them.
+    webSearch: optionalString('ANSWER_WEB_SEARCH', 'on').toLowerCase() !== 'off',
+    codeInterpreter: optionalString('ANSWER_CODE_INTERPRETER', 'on').toLowerCase() !== 'off',
     // How much of each hit the answer model reads: the top hit gets more room than the rest.
     topSourceChars: optionalNumber('ANSWER_TOP_SOURCE_CHARS', 6000),
     otherSourceChars: optionalNumber('ANSWER_OTHER_SOURCE_CHARS', 3000),
@@ -249,6 +252,9 @@ export const config = {
     // Chunk caps per Drive document (Notion uses MAX_CHUNKS_PER_DOC). Datasheets are matched by a
     // folder named like "datasheet"; records are spreadsheets.
     maxChunksPerDoc: optionalNumber('GDRIVE_MAX_CHUNKS_PER_DOC', 20),
+    // Documents edited in the last nine months get more room (see documentLimits in sources/drive.ts).
+    currentChunksPerDoc: optionalNumber('GDRIVE_CURRENT_CHUNKS_PER_DOC', 60),
+    currentDocChars: optionalNumber('GDRIVE_CURRENT_DOC_CHARS', 200_000),
     datasheetMaxChunks: optionalNumber('GDRIVE_DATASHEET_MAX_CHUNKS', 8),
     recordMaxChunks: optionalNumber('GDRIVE_RECORD_MAX_CHUNKS', 4),
     maxFileBytes: optionalNumber('GDRIVE_MAX_FILE_MB', 20) * 1_000_000,

@@ -83,12 +83,15 @@ export async function answerModel(): Promise<string> {
 
 export async function recordUsage(model: string, usage: OpenAI.Responses.ResponseUsage | undefined): Promise<void> {
   if (!usage) return;
-  const l = await current();
-  const usd = costOf(model, {
+  await add(costOf(model, {
     input: usage.input_tokens,
     cached: usage.input_tokens_details?.cached_tokens ?? 0,
     output: usage.output_tokens,
-  });
+  }));
+}
+
+async function add(usd: number): Promise<void> {
+  const l = await current();
   l.monthUsd += usd;
   l.dayUsd += usd;
   l.calls += 1;
@@ -106,6 +109,13 @@ export async function recordUsage(model: string, usage: OpenAI.Responses.Respons
       await fs.rename(`${config.budget.ledgerPath}.tmp`, config.budget.ledgerPath);
     })
     .catch((err) => logger.warn('Could not save the usage ledger.', err));
+}
+
+/** OpenAI's own tools are billed per use on top of tokens. */
+export const TOOL_USD = { web_search: 0.01, code_interpreter: 0.03 };
+
+export async function recordToolCost(usd: number): Promise<void> {
+  if (usd > 0) await add(usd);
 }
 
 export async function usageSummary(): Promise<string> {
