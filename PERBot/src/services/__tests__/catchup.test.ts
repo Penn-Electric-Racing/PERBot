@@ -33,6 +33,7 @@ test('catch-up plans get a period and only searchable channels', () => {
 test('catch-up wording is recognized even when the planner misses it', () => {
   const plan = (request: string, raw: object, extra: object = {}) => sanitizeMentionPlan({ kind: 'lookup', question: request, sources: ['slack'], searches: [], ...raw }, { mention: { full: request, request }, inThread: false, today: '2026-12-25', ...extra });
   assert.equal(plan('what did i miss this week', {}).kind, 'catchup');
+  assert.equal(plan('catch me up', { kind: 'chat' }).kind, 'catchup');
   assert.deepEqual(plan('catch me up', {}, { channel: 'drivetrain' }).channels, ['drivetrain']);
   assert.equal(plan('catch me up', {}, { channel: 'ele_daq' }).question, 'catch me up', 'not a searchable channel');
   assert.equal(plan('catch me up', {}, { channel: 'drivetrain' }).question, 'Catch me up on drivetrain');

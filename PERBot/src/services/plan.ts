@@ -88,7 +88,7 @@ export function sanitizeMentionPlan(raw: any, input: PlanInput): MentionPlan {
   let kind: PlanKind = ['lookup', 'catchup', 'thread', 'chat', 'serious'].includes(raw.kind) ? raw.kind : fallback.kind;
   if (kind === 'thread' && !input.inThread) kind = 'lookup';
   // In a thread the same words may mean the thread, which only the planner can tell.
-  if (kind === 'lookup' && !input.inThread && CATCH_UP.test(input.mention.request)) kind = 'catchup';
+  if ((kind === 'lookup' || kind === 'chat') && !input.inThread && CATCH_UP.test(input.mention.request)) kind = 'catchup';
   if (kind === 'catchup' && EVENT.test(input.mention.request) && !CATCH_UP.test(input.mention.request)) kind = 'lookup';
   const text = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 600) : '');
   // `rev:11`-style filters are typed on purpose; the rewrite must not lose them.
