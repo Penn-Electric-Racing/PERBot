@@ -6,7 +6,7 @@ import { config } from './config.js';
 import { embedTexts } from './services/llm.js';
 import { quantize, readIndexFiles, saveIndex } from './services/index-store.js';
 import { fetchCodeDocuments, type CodeDocument } from './sources/githubCode.js';
-import { fetchSlackDocuments, type SlackCache } from './sources/slackHistory.js';
+import { fetchSlackDocuments, markSocial, type SlackCache } from './sources/slackHistory.js';
 import type { SourceDocument } from './sources/types.js';
 import type { ChunkRecord, PageRecord, SearchIndex } from './types.js';
 import { buildEmbedText, chunkMarkdown } from './utils/chunk.js';
@@ -38,7 +38,7 @@ function toPage(doc: SourceDocument): PageRecord {
   return {
     id: doc.id, source: doc.source, kind: doc.kind, title: doc.title, url: doc.url, path: full, pathText: full.join(' › '),
     createdTime: doc.createdTime, lastEditedTime: doc.lastEditedTime, revNumber: null,
-    docDate: doc.source === 'slack' ? doc.createdTime.slice(0, 10) : null,
+    docDate: doc.source === 'slack' || doc.source === 'social' ? doc.createdTime.slice(0, 10) : null,
     isHistorical: false, textLength: doc.cleanText.length, inferredBranch: 'unknown', inferredSubsystem: 'unknown', inferredDocType: 'unknown',
   };
 }
@@ -48,8 +48,9 @@ async function main(): Promise<void> {
   const previous = await readIndexFiles(cfg.indexPath, cfg.embeddingsPath).catch(() => null);
 
   const slackCache = await readSlackCache();
-  const slack = cfg.slackChannels.length
-    ? await fetchSlackDocuments(new WebClient(config.slack.botToken), cfg.slackChannels, cfg.slackDays, slackCache, saveSlackCache)
+  const channels = [...cfg.slackChannels, ...cfg.socialChannels];
+  const slack = channels.length
+    ? await fetchSlackDocuments(new WebClient(config.slack.botToken), channels, cfg.slackDays, slackCache, saveSlackCache)
     : { docs: [], failed: [] };
   const code = cfg.codeRepos.length ? await fetchCodeDocuments(cfg.codeRepos, cfg.codeToken) : { docs: [], failed: [] };
 
@@ -66,7 +67,7 @@ async function main(): Promise<void> {
     });
   };
   const sizes = { target: config.app.chunkTargetChars, max: config.app.chunkMaxChars, min: config.app.chunkMinChars };
-  for (const doc of slack.docs) add(toPage(doc), chunkMarkdown(doc.cleanText, sizes));
+  for (const doc of markSocial(slack.docs, cfg.socialChannels)) add(toPage(doc), chunkMarkdown(doc.cleanText, sizes));
   for (const doc of code.docs as CodeDocument[]) add(toPage(doc), doc.chunks);
 
   // A channel or repo that couldn't be read this time keeps its last good copy.

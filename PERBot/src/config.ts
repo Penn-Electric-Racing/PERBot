@@ -123,6 +123,8 @@ export const config = {
   private: {
     // Slack + code search (privateIndexer.ts). Both lists empty = off. Public channels only.
     slackChannels: optionalList('SLACK_SEARCH_CHANNELS'),
+    // Random and joke channels, used only for banter: never cited in an answer or a catch-up.
+    socialChannels: optionalList('SLACK_SOCIAL_CHANNELS'),
     slackDays: optionalNumber('SLACK_SEARCH_DAYS', 730),
     // "owner/repo" or "owner/repo@branch", comma-separated. Private ones need a read-only token that covers them.
     codeRepos: optionalList('CODE_SEARCH_REPOS'),

@@ -5,7 +5,7 @@ process.env.SLACK_BOT_TOKEN ??= 'xoxb-test';
 process.env.NOTION_API_KEY ??= 'test';
 const { redactSecrets, safePageText } = await import('../../utils/redact.js');
 const { chunkCode, isIndexableCode, parseRepo } = await import('../../sources/githubCode.js');
-const { groupLoose, isTeamMessage, plainText, toDocument } = await import('../../sources/slackHistory.js');
+const { groupLoose, isTeamMessage, markSocial, plainText, toDocument } = await import('../../sources/slackHistory.js');
 const { budgetMode, costOf } = await import('../usage.js');
 
 test('passwords and tokens are hidden, ordinary text is not', () => {
@@ -48,6 +48,12 @@ test('Slack: bots and questions to PERBot are skipped, nearby messages group, pr
   )!;
   assert.equal(doc.url, 'https://t.slack.com/archives/C1/p1796500000000100');
   assert.ok(doc.cleanText.startsWith('Sam (2026-12-05): We picked') && !JSON.stringify(doc).includes('hunter22'));
+});
+
+test('social channels are set apart from work channels', () => {
+  const doc = (channel: string) => toDocument([{ ts: '1796500000.000100', user: 'U1', text: 'a message long enough to be worth keeping, '.repeat(3) }], { id: channel, name: channel }, 'https://t.slack.com/', { U1: 'Sam' })!;
+  const [work, fun, close] = markSocial([doc('ele_daq'), doc('random'), doc('ele_random')], ['#random']);
+  assert.deepEqual([work!.source, fun!.source, close!.source], ['slack', 'social', 'slack']);
 });
 
 test('the budget steps down before it runs out', () => {

@@ -11,10 +11,10 @@ const { isProgressMessage, LiveReply } = await import('../../utils/liveReply.js'
 const page = (id: string, channel: string, first: string, last: string) => ({ id, source: 'slack', path: ['Slack', channel, id], createdTime: `${first}T15:00:00Z`, lastEditedTime: `${last}T15:00:00Z` });
 
 test('a catch-up reads threads active in the window, even if they started earlier', () => {
-  const index = { index: { pages: [page('old', '#accumulator', '2026-11-01', '2026-11-02'), page('long', '#accumulator', '2026-12-01', '2026-12-20'), page('new', '#accumulator', '2026-12-22', '2026-12-22'), page('other', '#drivetrain', '2026-12-22', '2026-12-22'), page('box', '#packages', '2026-12-22', '2026-12-22')] } } as any;
+  const index = { index: { pages: [page('old', '#accumulator', '2026-11-01', '2026-11-02'), page('long', '#accumulator', '2026-12-01', '2026-12-20'), page('new', '#accumulator', '2026-12-22', '2026-12-22'), page('other', '#drivetrain', '2026-12-22', '2026-12-22'), page('box', '#packages', '2026-12-22', '2026-12-22'), { ...page('fun', '#random', '2026-12-22', '2026-12-22'), source: 'social' }] } } as any;
   const ids = (channels: string[]) => recentConversations(index, channels, '2026-12-10', '2026-12-25').map((p) => p.id);
   assert.deepEqual(ids(['accumulator']), ['new', 'long']);
-  assert.deepEqual(ids([]), ['new', 'other', 'long'], 'the whole team, without package photos');
+  assert.deepEqual(ids([]), ['new', 'other', 'long'], 'the whole team, without package photos or social channels');
 });
 
 test('long threads keep the opening and the newest messages in the window', () => {

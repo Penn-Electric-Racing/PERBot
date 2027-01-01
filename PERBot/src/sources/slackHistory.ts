@@ -80,6 +80,12 @@ export function toDocument(messages: RawMessage[], channel: Channel, teamUrl: st
   };
 }
 
+/** Sets conversations from social channels apart, so a search for 'slack' can't return them. */
+export function markSocial(docs: SourceDocument[], socialChannels: string[]): SourceDocument[] {
+  const social = new Set(socialChannels.map((n) => `#${n.replace(/^#/, '')}`));
+  return docs.map((d) => (social.has(d.ancestors[1] ?? '') ? { ...d, source: 'social' as const } : d));
+}
+
 /** Un-threaded messages close together in time read as one conversation. */
 export function groupLoose(messages: RawMessage[]): RawMessage[][] {
   const groups: RawMessage[][] = [];
