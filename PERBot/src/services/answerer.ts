@@ -14,6 +14,7 @@ import { answerInstructions, getOpenAIClient, wellFormed } from './llm.js';
 import type { MentionPlan, PlanSource } from './plan.js';
 import { hasSource, privateIndex } from './privateIndex.js';
 import { contextForResult, pageDate, searchIndex } from './search.js';
+import { teammateHistory } from './teammates.js';
 import { answerModel, currentMode, recordToolCost, recordUsage, TOOL_USD } from './usage.js';
 
 /**
@@ -214,6 +215,25 @@ function tools(places: SearchPlace[], files: Attachment[]): OpenAI.Responses.Fun
         })]
       : []),
   ];
+}
+
+/**
+ * What the team's work channels say about the people and things in a chat message, so an opinion or
+ * inside joke rests on something real. Docs are left out on purpose: Drive holds personal reflections,
+ * interview notes and incident reports that don't belong in banter. Chat works without any of this.
+ */
+export async function chatBackground(text: string, names: string[]): Promise<string> {
+  const index = hasSource('slack') ? privateIndex() : null;
+  if (!index) return '';
+  const people = teammateHistory(index, [text, ...names].join(' '));
+  try {
+    const { results } = await searchIndex(index, text, { topK: 6, searches: names.slice(0, 4), rerank: false, source: 'slack' });
+    const found = results.map((r) => `SLACK ${r.page.title}\n${contextForResult(index, r, 1200).slice(0, 1600)}`);
+    return [people, ...found].filter(Boolean).join('\n\n---\n\n');
+  } catch (err) {
+    logger.warn('Could not search Slack for a chat reply; replying with less background.', err);
+    return people;
+  }
 }
 
 export async function answerLookup(docs: LoadedIndex, req: AnswerRequest): Promise<Answer> {

@@ -79,6 +79,13 @@ const CASES: Case[] = [
   { text: 'what did we end up deciding here', thread: order, kind: 'thread' },
   // Chat
   { text: 'roast my soldering', kind: 'chat' },
+  { text: 'who is sam lee, give your honest thoughts', kind: 'chat' },
+  { text: 'is sam actually carrying the electrical team', kind: 'chat' },
+  { text: 'who is sam lee', kind: 'lookup' },
+  { text: 'tell me how compatible sam is with these\n\nambitious\near piercings (optional)\nvery kind\nmath or physics major\nhave hobbies', kind: 'chat' },
+  { text: 'gay son or thot daughter', kind: 'chat' },
+  { text: '100 men vs one gorilla who wins', kind: 'chat' },
+  { text: 'do you think our accumulator cooling design is any good', kind: 'lookup' },
   { text: 'this wiring harness is killing me lmao', kind: 'chat' },
   { text: 'which model are you', kind: 'chat' },
   { text: 'thanks!', thread: order, kind: 'chat' },

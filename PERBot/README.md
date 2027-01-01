@@ -195,6 +195,11 @@ While it works, the reply shows what is being checked and then the answer as it 
 the topic's channels for the period, plus dated docs and orders. The default period is two weeks and the
 longest is 70 days. With no topic it covers the channel it is asked in; inside a thread, the thread.
 
+Banter and "what do you think of…" get a direct, honest opinion (`chatInstructions` in `src/services/llm.ts`).
+PERBot sees the thread and, in team-only channels, reads the work channels first (never docs), so opinions and
+inside jokes rest on things that happened. When it has little to go on it guesses and says so.
+It won't guess religion, race, sexuality or health, mock looks, or spread dating rumors. Internet debates get both sides.
+
 Messages suggesting someone is hurt or in danger get a plain reply with emergency numbers, never a joke.
 Other bots get at most 6 replies per thread in 10 minutes. After changing the planner prompt, run
 `npm run plan:eval`; after changing search, run `npm run search:eval`.

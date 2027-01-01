@@ -16,7 +16,7 @@ import {
 } from './services/index-store.js';
 import { downloadIndexFromRelease, fetchIndexStamp } from './services/index-downloader.js';
 import { describeAttachments, isReadableFile, loadAttachments, type Attachment } from './services/attachments.js';
-import { answerCatchUp, answerLookup, imageContent, type Answer, type ImageInput, type Progress } from './services/answerer.js';
+import { answerCatchUp, answerLookup, chatBackground, imageContent, type Answer, type ImageInput, type Progress } from './services/answerer.js';
 import { startPrivateIndex, privateIndex } from './services/privateIndex.js';
 import { onBudgetChange, usageSummary } from './services/usage.js';
 import { answerPurchasing, buildPurchasingBlocks } from './purchasing/answer.js';
@@ -596,7 +596,19 @@ app.event('app_mention', async ({ event, client, context }) => {
     if (plan.kind === 'chat') {
       // Keep the other people in the message ("roast @sam") as names the reply can tag back.
       const people = [...tagged].map(([id, name]) => ({ id, name }));
-      await reply(await chatReply(mention.full, asker ? { id: userId!, name: asker } : undefined, people, imageContent(images)));
+      // Team history stays out of channels shared with people outside the team.
+      // A short follow-up ("but is he?") only makes sense with the message before it.
+      const before = mention.request.length < 50 ? (thread.at(-1)?.text.slice(0, 300) ?? '') : '';
+      const background = teamOnly ? await chatBackground(`${before} ${mention.request}`.trim(), [...people.map((p) => p.name), ...(asker && /\b(?:i|me|my|im|i'm)\b/i.test(mention.request) ? [asker] : [])]) : '';
+      await reply(
+        await chatReply(mention.full, {
+          asker: asker ? { id: userId!, name: asker } : undefined,
+          people,
+          images: imageContent(images),
+          thread: threadContext(thread),
+          background,
+        })
+      );
       return;
     }
 
