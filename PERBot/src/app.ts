@@ -372,7 +372,7 @@ app.command('/indexstatus', async ({ ack, command, client }) => {
   const count = (kind: string) => extra?.pages.filter((p) => p.source === kind).length ?? 0;
   const text = [
     formatStatus(status),
-    `*Slack and code:* ${extra ? `${count('slack')} conversations, ${count('code')} files, generated ${extra.generatedAt}` : 'not indexed'}`,
+    `*Slack and code:* ${extra ? `${count('slack')} conversations, ${count('social')} social ones for banter, ${count('code')} files, generated ${extra.generatedAt}` : 'not indexed'}`,
     await usageSummary(),
   ].join('\n');
   await client.chat.postEphemeral({ channel: command.channel_id, user: command.user_id, text });

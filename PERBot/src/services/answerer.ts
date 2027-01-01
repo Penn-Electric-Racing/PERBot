@@ -218,18 +218,22 @@ function tools(places: SearchPlace[], files: Attachment[]): OpenAI.Responses.Fun
 }
 
 /**
- * What the team's work channels say about the people and things in a chat message, so an opinion or
- * inside joke rests on something real. Docs are left out on purpose: Drive holds personal reflections,
- * interview notes and incident reports that don't belong in banter. Chat works without any of this.
+ * What the team's work and social channels say about the people and things in a chat message, so an
+ * opinion or inside joke rests on something real. Docs are left out on purpose: Drive holds personal
+ * reflections, interview notes and incident reports that don't belong in banter.
  */
 export async function chatBackground(text: string, names: string[]): Promise<string> {
-  const index = hasSource('slack') ? privateIndex() : null;
+  const index = privateIndex();
   if (!index) return '';
   const people = teammateHistory(index, [text, ...names].join(' '));
+  const look = async (source: 'slack' | 'social'): Promise<string[]> => {
+    if (!hasSource(source)) return [];
+    const { results } = await searchIndex(index, text, { topK: 5, searches: names.slice(0, 4), rerank: false, source });
+    return results.map((r) => `${source === 'social' ? 'SOCIAL CHANNEL' : 'WORK CHANNEL'} ${r.page.title}\n${contextForResult(index, r, 1200).slice(0, 1600)}`);
+  };
   try {
-    const { results } = await searchIndex(index, text, { topK: 6, searches: names.slice(0, 4), rerank: false, source: 'slack' });
-    const found = results.map((r) => `SLACK ${r.page.title}\n${contextForResult(index, r, 1200).slice(0, 1600)}`);
-    return [people, ...found].filter(Boolean).join('\n\n---\n\n');
+    const found = await Promise.all([look('social'), look('slack')]);
+    return [people, ...found.flat()].filter(Boolean).join('\n\n---\n\n');
   } catch (err) {
     logger.warn('Could not search Slack for a chat reply; replying with less background.', err);
     return people;

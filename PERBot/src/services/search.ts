@@ -245,7 +245,7 @@ export interface DateWindow {
 }
 
 function inWindow(page: PageRecord, w: DateWindow): boolean {
-  if (page.source === 'slack') {
+  if (page.source === 'slack' || page.source === 'social') {
     // A thread counts for every day it was active, not only the day it was started.
     const [first, last] = [page.createdTime, page.lastEditedTime].map((t) => teamToday(new Date(t))) as [string, string];
     return (!w.since || last >= w.since) && (!w.until || first <= w.until);

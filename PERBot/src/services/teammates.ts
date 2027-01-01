@@ -10,7 +10,7 @@ interface Said {
 }
 
 function slackLines(loaded: LoadedIndex): Said[] {
-  const slack = new Set(loaded.index.pages.filter((p) => p.source === 'slack').map((p) => p.id));
+  const slack = new Set(loaded.index.pages.filter((p) => p.source === 'slack' || p.source === 'social').map((p) => p.id));
   const seen = new Set<string>();
   const lines: Said[] = [];
   for (const chunk of loaded.index.chunks) {
@@ -41,7 +41,7 @@ export function namedIn(text: string, roster: string[]): string[] {
 
 const clip = (s: string): string => (s.length > 240 ? `${s.slice(0, 240)}…` : s);
 
-/** What the people named in a message have been saying in the work channels, and what was said to them. */
+/** What the people named in a message have been saying in the work and social channels, and what was said to them. */
 export function teammateHistory(loaded: LoadedIndex, text: string, maxPeople = 3): string {
   const lines = slackLines(loaded);
   return namedIn(text, [...new Set(lines.map((l) => l.name))])
@@ -50,7 +50,7 @@ export function teammateHistory(loaded: LoadedIndex, text: string, maxPeople = 3
       const own = lines.filter((l) => l.name === name);
       const about = lines.filter((l) => l.name !== name && l.text.includes(`@${name}`));
       const show = (list: Said[], n: number) => list.filter((l) => l.text.length > 30).slice(0, n).map((l) => `- ${l.date} ${l.name}: ${clip(l.text)}`).join('\n');
-      return `TEAMMATE ${name}: ${own.length} messages in the work channels since ${own.at(-1)!.date}, last on ${own[0]!.date}. Tagged by others ${about.length} times.\nTheir recent messages:\n${show(own, 14)}${about.length ? `\nSaid to or about them:\n${show(about, 8)}` : ''}`;
+      return `TEAMMATE ${name}: ${own.length} messages in the channels I read since ${own.at(-1)!.date}, last on ${own[0]!.date}. Tagged by others ${about.length} times.\nTheir recent messages:\n${show(own, 14)}${about.length ? `\nSaid to or about them:\n${show(about, 8)}` : ''}`;
     })
     .join('\n\n');
 }

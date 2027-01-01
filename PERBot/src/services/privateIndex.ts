@@ -40,8 +40,8 @@ function build(): void {
 }
 
 export async function startPrivateIndex(): Promise<void> {
-  const { slackChannels, codeRepos, refreshHours, indexPath } = config.private;
-  if (!slackChannels.length && !codeRepos.length) return;
+  const { slackChannels, socialChannels, codeRepos, refreshHours, indexPath } = config.private;
+  if (!slackChannels.length && !socialChannels.length && !codeRepos.length) return;
   await loadPrivateIndex();
   if (refreshHours <= 0) return;
   const age = await fs.stat(indexPath).then((s) => Date.now() - s.mtimeMs, () => Infinity);

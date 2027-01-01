@@ -38,7 +38,8 @@ export type InferredDocType =
   | 'unknown';
 
 /** Where a document came from. Drive lands in Phase 5; the index format already carries it. */
-export type SourceKind = 'notion' | 'drive' | 'slack' | 'code';
+/** 'social' is Slack's random and joke channels: banter reads them, answers and catch-ups never do. */
+export type SourceKind = 'notion' | 'drive' | 'slack' | 'social' | 'code';
 
 /** `doc` = a written page. `record` = a database row indexed as title + property values. */
 export type DocKind = 'doc' | 'record';
